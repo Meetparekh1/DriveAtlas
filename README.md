@@ -5,8 +5,7 @@ Includes an offline metadata catalogue with FTS5 trigram search, duplicate finde
 
 ## Download
 
-- **v4.4 Windows x64 executable:** [`releases/SmartDiskHub-v4.4-win-x64.exe`](releases/SmartDiskHub-v4.4-win-x64.exe)
-- Requires the **.NET 10 Desktop Runtime** on Windows.
+- **v4.4 Windows x64 standalone executable:** [`releases/SmartDiskHub-v4.4-win-x64.exe`](releases/SmartDiskHub-v4.4-win-x64.exe) (67.5 MB, self-contained — **no .NET 10 runtime required**).
 - User catalogue and settings are stored separately in `%LocalAppData%\SmartDiskHub`, so updating never deletes your saved data.
 
 ## Easy Update on PC
