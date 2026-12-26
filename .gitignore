@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.vs/
+.local/
+artifacts/
+*.db
+*.db-shm
+*.db-wal
+TestResults/
+docs/glass-compare/
+docs/layout-check/

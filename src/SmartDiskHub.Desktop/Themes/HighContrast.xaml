@@ -1,0 +1,60 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- High Contrast fallback mapped to SystemColors -->
+  <SolidColorBrush x:Key="BgBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="TitleBarBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="SidebarBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="MainBgBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="ChromeDividerBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="SurfaceBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="Surface2Brush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="LineBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="Line2Brush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="TextBrush" Color="{x:Static SystemColors.WindowTextColor}"/>
+  <SolidColorBrush x:Key="TextDimBrush" Color="{x:Static SystemColors.WindowTextColor}"/>
+  <SolidColorBrush x:Key="TextMuteBrush" Color="{x:Static SystemColors.GrayTextColor}"/>
+  <SolidColorBrush x:Key="AccentBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="AccentSoftBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="AccentBorderBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="OnAccentBrush" Color="{x:Static SystemColors.HighlightTextColor}"/>
+  <SolidColorBrush x:Key="SystemAppsBrush" Color="{x:Static SystemColors.HotTrackColor}"/>
+  <SolidColorBrush x:Key="UserDataBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="DangerBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="UncategorizedBrush" Color="{x:Static SystemColors.GrayTextColor}"/>
+  <SolidColorBrush x:Key="WarnSoftBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="WarnBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="DangerSoftBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="DangerBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="DangerBandBrush" Color="Transparent"/>
+  <SolidColorBrush x:Key="HoverBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="NavActiveBrush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="GhostFillBrush" Color="Transparent"/>
+  <SolidColorBrush x:Key="OverlayScrimBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="SecondaryBtnBgBrush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="SecondaryBtnBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="TitleBarTextBrush" Color="{x:Static SystemColors.WindowTextColor}"/>
+  <SolidColorBrush x:Key="TabUnderlineBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="ProgressTrackBrush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="IconTileBgBrush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="IconTileBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="DialogSurfaceBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="PopupSurfaceBrush" Color="{x:Static SystemColors.ControlColor}"/>
+  <SolidColorBrush x:Key="GlassTintBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="GlassSidebarTintBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="GlassFallbackBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="GlassFallbackSidebarBrush" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="GlassBorderBrush" Color="{x:Static SystemColors.WindowFrameColor}"/>
+  <SolidColorBrush x:Key="GlassTopHighlightBrush" Color="Transparent"/>
+  <SolidColorBrush x:Key="PrimaryBtnBgBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="PrimaryBtnBorderBrush" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="PrimaryBtnFgBrush" Color="{x:Static SystemColors.HighlightTextColor}"/>
+  <CornerRadius x:Key="CardCornerRadius">12</CornerRadius>
+  <CornerRadius x:Key="TileCornerRadius">9</CornerRadius>
+  <CornerRadius x:Key="ButtonCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="NavCornerRadius">6</CornerRadius>
+  <CornerRadius x:Key="ChipCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="BadgeCornerRadius">5</CornerRadius>
+  <CornerRadius x:Key="InputCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="BrandMarkCornerRadius">7</CornerRadius>
+  <Visibility x:Key="NavBarVisibility">Visible</Visibility>
+</ResourceDictionary>

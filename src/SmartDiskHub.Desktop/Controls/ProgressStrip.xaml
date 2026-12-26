@@ -1,0 +1,69 @@
+<UserControl x:Class="SmartDiskHub.Desktop.Controls.ProgressStrip"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibilityConverter}}">
+  <Border Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,14">
+    <Grid>
+      <!-- Active Progress Mode -->
+      <Grid>
+        <Grid.Style>
+          <Style TargetType="Grid">
+            <Setter Property="Visibility" Value="Visible"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Primary.IsError}" Value="True">
+                <Setter Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Grid.Style>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <ProgressBar Width="110" Height="6" VerticalAlignment="Center" Margin="0,0,14,0"
+                     Minimum="0" Maximum="100"
+                     Value="{Binding PercentValue, Mode=OneWay}"
+                     IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}"
+                     Foreground="{DynamicResource AccentBrush}"
+                     Background="{DynamicResource LineBrush}"/>
+
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{Binding Primary.StageLabel}" FontWeight="SemiBold" FontSize="12.5"/>
+            <TextBlock Text="{Binding Primary.ThroughputText}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                       Foreground="{DynamicResource AccentBrush}" Margin="10,0,0,0"
+                       Visibility="{Binding Primary.ThroughputText, Converter={StaticResource NullToCollapsedConverter}}"/>
+            <TextBlock Text="{Binding Primary.EtaText}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                       Foreground="{DynamicResource TextMuteBrush}" Margin="10,0,0,0"
+                       Visibility="{Binding Primary.EtaText, Converter={StaticResource NullToCollapsedConverter}}"/>
+          </StackPanel>
+          <TextBlock Text="{Binding Primary.CurrentItem}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                     Foreground="{DynamicResource TextDimBrush}" TextTrimming="CharacterEllipsis"
+                     Visibility="{Binding Primary.CurrentItem, Converter={StaticResource NullToCollapsedConverter}}"/>
+        </StackPanel>
+
+        <Button Grid.Column="2" Content="Cancel" Style="{StaticResource SecondaryButton}" Height="28" Padding="12,0" Margin="12,0,0,0"
+                Command="{Binding CancelPrimaryCommand}"
+                Visibility="{Binding Primary.CancelAction, Converter={StaticResource NullToCollapsedConverter}}"/>
+      </Grid>
+
+      <!-- Error Mode -->
+      <Grid Visibility="{Binding Primary.IsError, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="{Binding Primary.StageLabel}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource DangerBrush}"/>
+          <TextBlock Text="{Binding Primary.ErrorMessage}" FontSize="11.5" Foreground="{DynamicResource TextDimBrush}" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+          <Button Content="Details" Style="{StaticResource LinkButton}" Margin="0,0,10,0" Command="{Binding ShowDetailsCommand}"/>
+          <Button Content="Dismiss" Style="{StaticResource GhostButton}" Height="28" Command="{Binding DismissPrimaryCommand}"/>
+        </StackPanel>
+      </Grid>
+    </Grid>
+  </Border>
+</UserControl>

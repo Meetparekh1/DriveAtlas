@@ -1,0 +1,47 @@
+<Application x:Class="SmartDiskHub.Desktop.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:SmartDiskHub.Desktop.ViewModels"
+             xmlns:views="clr-namespace:SmartDiskHub.Desktop.Views"
+             xmlns:conv="clr-namespace:SmartDiskHub.Desktop.Converters">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Themes/Dark.xaml"/>
+        <ResourceDictionary Source="Themes/Tokens.xaml"/>
+        <ResourceDictionary Source="Themes/Motion.xaml"/>
+        <ResourceDictionary Source="Themes/Icons.xaml"/>
+        <ResourceDictionary Source="Themes/Controls.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+
+      <!-- Converters -->
+      <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+      <conv:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
+      <conv:NullToCollapsedConverter x:Key="NullToCollapsedConverter"/>
+      <conv:EqualityToTagConverter x:Key="EqualityToTagConverter"/>
+      <conv:EqualityToBoolConverter x:Key="EqualityToBoolConverter"/>
+      <conv:CountToVisibilityConverter x:Key="CountToVisibilityConverter"/>
+      <conv:BadgeToneConverter x:Key="BadgeToneConverter"/>
+      <conv:IconGeometryConverter x:Key="IconGeometryConverter"/>
+      <conv:SelectedBorderBrushConverter x:Key="SelectedBorderBrushConverter"/>
+      <conv:DeltaToneBrushConverter x:Key="DeltaToneBrushConverter"/>
+      <conv:RunStripBrushConverter x:Key="RunStripBrushConverter"/>
+      <conv:HexStringToBrushConverter x:Key="HexStringToBrushConverter"/>
+
+      <!-- ViewModel -> View DataTemplates -->
+      <DataTemplate DataType="{x:Type vm:OverviewViewModel}"><views:OverviewView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:DrivesViewModel}"><views:DrivesView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:SearchViewModel}"><views:SearchView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:DuplicatesViewModel}"><views:DuplicatesView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:CompareViewModel}"><views:CompareView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:AnalyzerViewModel}"><views:AnalyzerView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:TransfersViewModel}"><views:TransfersView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:SyncViewModel}"><views:SyncView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:HealthViewModel}"><views:HealthView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:CleanerViewModel}"><views:CleanerView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:LockViewModel}"><views:LockView/></DataTemplate>
+      <DataTemplate DataType="{x:Type vm:ThemeLabViewModel}"><views:ThemeLabView/></DataTemplate>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

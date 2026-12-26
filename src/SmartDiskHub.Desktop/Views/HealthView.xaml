@@ -1,0 +1,195 @@
+<UserControl x:Class="SmartDiskHub.Desktop.Views.HealthView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SmartDiskHub.Desktop.Controls"
+             xmlns:vm="clr-namespace:SmartDiskHub.Desktop.ViewModels">
+  <Grid Margin="0,0,0,24">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Margin="0,0,0,16">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel>
+            <TextBlock Text="Drive Health" Style="{StaticResource PageTitle}"/>
+            <TextBlock Text="{Binding SummaryText}" Style="{StaticResource PageSubtitle}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+              <Button Content="Overview" Style="{StaticResource UnderlineTab}" Command="{Binding SetTabCommand}" CommandParameter="Overview"
+                      Tag="{Binding SelectedTab, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Overview}"/>
+              <Button Content="Temperature" Style="{StaticResource UnderlineTab}" Command="{Binding SetTabCommand}" CommandParameter="Temperature"
+                      Tag="{Binding SelectedTab, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Temperature}"/>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,14">
+            <StackPanel Margin="0,0,28,0">
+              <TextBlock Text="STATUS" Style="{StaticResource CapsLabel}"/>
+              <TextBlock Text="{Binding KpiStatus}" Style="{StaticResource KpiValue}" Foreground="{DynamicResource AccentBrush}"/>
+            </StackPanel>
+            <StackPanel>
+              <TextBlock Text="WATCH" Style="{StaticResource CapsLabel}"/>
+              <TextBlock Text="{Binding KpiWatch}" Style="{StaticResource KpiValue}"/>
+            </StackPanel>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Physical drive selector cards -->
+      <ItemsControl Grid.Row="1" ItemsSource="{Binding DriveCards}" Margin="0,4,0,16">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate DataType="{x:Type vm:HealthSelectorCard}">
+            <Button Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,12,8" Height="Auto" MinWidth="260"
+                    HorizontalContentAlignment="Stretch"
+                    Command="{Binding DataContext.SelectDriveCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                    CommandParameter="{Binding}">
+              <Border Style="{StaticResource Card}" Padding="16,14"
+                      BorderBrush="{Binding IsSelected, Converter={StaticResource SelectedBorderBrushConverter}}">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,12,0">
+                    <Path Data="{StaticResource IconDrive}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="16" Height="16" Stretch="Uniform"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding HealthText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium"
+                               Foreground="{Binding HealthTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=fg}"
+                               HorizontalAlignment="Right"/>
+                    <TextBlock Text="{Binding TempText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                               Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Right"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </Button>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+
+      <!-- Main grid: Metrics table + 24h temperature chart -->
+      <Grid Grid.Row="2">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="290"/>
+        </Grid.ColumnDefinitions>
+
+        <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,16,0">
+          <DockPanel>
+            <Grid DockPanel.Dock="Top" Margin="20,16,20,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="{Binding SelectedDriveTitle}" Style="{StaticResource CardTitle}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Grid.Column="1" Text="{Binding LastReadText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                         Foreground="{DynamicResource TextMuteBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </Grid>
+            <TextBlock DockPanel.Dock="Top" Text="Limited SMART data reported for this drive (non-NVMe or restricted enclosure)."
+                       Style="{StaticResource CaptionText}" Margin="20,0,20,10"
+                       Visibility="{Binding HasLimitedData, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            <DataGrid Style="{StaticResource DataTable}" ItemsSource="{Binding MetricRows}">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="METRIC" Binding="{Binding Metric}" Width="*" MinWidth="100">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="BASELINE" Binding="{Binding Baseline}" Width="72">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                      <Setter Property="HorizontalAlignment" Value="Right"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="NOW" Binding="{Binding Now}" Width="64">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                      <Setter Property="HorizontalAlignment" Value="Right"/>
+                      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="CHANGE" Binding="{Binding Change}" Width="64">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                      <Setter Property="HorizontalAlignment" Value="Right"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTemplateColumn Header="STATUS" Width="74">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <Border CornerRadius="5" Padding="7,2" BorderThickness="1" HorizontalAlignment="Left"
+                              Background="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=bg}"
+                              BorderBrush="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=bd}">
+                        <TextBlock Text="{Binding Status}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                   Foreground="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=fg}"/>
+                      </Border>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+              </DataGrid.Columns>
+            </DataGrid>
+          </DockPanel>
+        </Border>
+
+        <!-- Temperature 24h Card -->
+        <Border Grid.Column="1" Style="{StaticResource Card}">
+          <DockPanel>
+            <UniformGrid DockPanel.Dock="Bottom" Columns="2" Margin="0,16,0,0">
+              <Button Content="Read health" Style="{StaticResource PrimaryButton}" Margin="0,0,4,0" Command="{Binding ReadHealthCommand}"/>
+              <Button Content="Export" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0" Command="{Binding ExportCommand}"/>
+            </UniformGrid>
+            <StackPanel>
+              <Grid Margin="0,0,0,12">
+                <TextBlock Text="Temperature" Style="{StaticResource CardTitle}"/>
+                <TextBlock Text="24 h" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Right"/>
+              </Grid>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                <StackPanel Margin="0,0,22,0">
+                  <TextBlock Text="NOW" Style="{StaticResource CapsLabel}"/>
+                  <TextBlock FontFamily="{StaticResource MonoFont}" FontSize="22" FontWeight="Medium">
+                    <Run Text="{Binding TempNow, Mode=OneWay}"/><Run Text=" °C" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
+                  </TextBlock>
+                </StackPanel>
+                <StackPanel Margin="0,0,22,0">
+                  <TextBlock Text="MAX" Style="{StaticResource CapsLabel}"/>
+                  <TextBlock FontFamily="{StaticResource MonoFont}" FontSize="22" FontWeight="Medium">
+                    <Run Text="{Binding TempMax, Mode=OneWay}"/><Run Text=" °C" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
+                  </TextBlock>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="LIMIT" Style="{StaticResource CapsLabel}"/>
+                  <TextBlock FontFamily="{StaticResource MonoFont}" FontSize="22" FontWeight="Medium" Foreground="{DynamicResource DangerBrush}">
+                    <Run Text="{Binding TempLimit, Mode=OneWay}"/><Run Text=" °C" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
+                  </TextBlock>
+                </StackPanel>
+              </StackPanel>
+
+              <controls:LineChart Points="{Binding TempPoints}" LimitValue="70" Height="150" Margin="0,4,0,6"/>
+              <Grid>
+                <TextBlock Text="24 h ago" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}"/>
+                <TextBlock Text="12 h" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Center"/>
+                <TextBlock Text="now" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Right"/>
+              </Grid>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+      </Grid>
+  </Grid>
+</UserControl>
