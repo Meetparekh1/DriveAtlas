@@ -10,8 +10,9 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
     <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
     <TieredCompilation>true</TieredCompilation>
   </PropertyGroup>
   <ItemGroup>
@@ -20,7 +21,10 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0"/>
     <PackageReference Include="H.NotifyIcon.Wpf" Version="2.3.0"/>
     <Resource Include="Assets\SmartDiskHub.ico"/>
+    <Resource Include="Assets\default-wallpaper.jpg"/>
     <Resource Include="Assets\Fonts\Geist.ttf"/>
     <Resource Include="Assets\Fonts\GeistMono.ttf"/>
+    <None Include="..\..\config\feature-flags.json" Link="config\feature-flags.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true"/>
+    <None Include="..\..\config\safety-rules.json" Link="config\safety-rules.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true"/>
   </ItemGroup>
 </Project>

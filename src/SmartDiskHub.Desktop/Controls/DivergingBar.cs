@@ -30,7 +30,11 @@ public sealed class DivergingBar : FrameworkElement
         set => SetValue(IsPositiveProperty, value);
     }
 
-    public DivergingBar() => Height = 8;
+    public DivergingBar()
+    {
+        Height = 8;
+        Services.ThemeService.SubscribeWeak(this, static el => el.InvalidateVisual());
+    }
 
     protected override void OnRender(DrawingContext dc)
     {

@@ -11,7 +11,6 @@
   <conv:EqualityToBoolConverter x:Key="EqualityToBoolConverter"/>
   <conv:EqualityToVisibilityConverter x:Key="EqualityToVisibilityConverter"/>
   <conv:CountToVisibilityConverter x:Key="CountToVisibilityConverter"/>
-  <conv:BadgeToneConverter x:Key="BadgeToneConverter"/>
   <conv:IconGeometryConverter x:Key="IconGeometryConverter"/>
   <conv:SelectedBorderBrushConverter x:Key="SelectedBorderBrushConverter"/>
   <conv:DeltaToneBrushConverter x:Key="DeltaToneBrushConverter"/>
@@ -477,6 +476,49 @@
     </Setter>
   </Style>
 
+  <!-- Sub-Navigation Button (e.g. Settings left menu) — never collapses with main window sidebar -->
+  <Style x:Key="SubNavButton" TargetType="Button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}"/>
+    <Setter Property="Padding" Value="12,8"/>
+    <Setter Property="Margin" Value="0,1"/>
+    <Setter Property="Height" Value="34"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource AccentFocusVisual}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                    CornerRadius="{DynamicResource NavCornerRadius}"
+                    Padding="{TemplateBinding Padding}"
+                    TextElement.Foreground="{TemplateBinding Foreground}">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="Center"/>
+            </Border>
+            <Border x:Name="Bar" Width="3" CornerRadius="2"
+                    Background="{DynamicResource AccentBrush}"
+                    HorizontalAlignment="Left" Margin="0,8,0,8"
+                    Visibility="Collapsed"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
+              <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="Active">
+              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavActiveBrush}"/>
+              <Setter TargetName="Bar" Property="Visibility" Value="{DynamicResource NavBarVisibility}"/>
+              <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- Chip (radius 8 Flat / 999 Glass, 30px tall) -->
   <Style x:Key="ChipButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
     <Setter Property="Height" Value="30"/>
@@ -717,7 +759,7 @@
                   BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}"
                   CornerRadius="{DynamicResource InputCornerRadius}" SnapsToDevicePixels="True">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Padding="0"
                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -753,7 +795,7 @@
                   BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}"
                   CornerRadius="8">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Padding="0"
                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -1077,6 +1119,215 @@
     <Setter Property="FontSize" Value="11"/>
     <Setter Property="FontWeight" Value="Medium"/>
     <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}"/>
+  </Style>
+
+  <!-- 7.4 DynamicResource tone styles (replace BadgeToneConverter; live-update on theme change) -->
+  <Style x:Key="ToneBadgeBorder" TargetType="Border" BasedOn="{StaticResource BadgeBorder}">
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="ok">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="connected">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="healthy">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="done">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="uploaded">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="safe">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="on">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="good">
+        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warn">
+        <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WarnBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="watch">
+        <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WarnBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="paused">
+        <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WarnBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="review">
+        <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WarnBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="error">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="failed">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="danger">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="offline-error">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warning">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="bad">
+        <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="ToneBadgeText" TargetType="TextBlock" BasedOn="{StaticResource BadgeText}">
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="ok">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="connected">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="healthy">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="done">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="uploaded">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="safe">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="on">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="good">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warn">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="watch">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="paused">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="review">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="error">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="failed">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="danger">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="offline-error">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warning">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="bad">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="ToneText" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="ok">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="healthy">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="good">
+        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warn">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="watch">
+        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="error">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="danger">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warning">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="bad">
+        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="ToneDot" TargetType="Ellipse">
+    <Setter Property="Fill" Value="{DynamicResource TextDimBrush}"/>
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="ok">
+        <Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="healthy">
+        <Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warn">
+        <Setter Property="Fill" Value="{DynamicResource WarnBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="error">
+        <Setter Property="Fill" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="danger">
+        <Setter Property="Fill" Value="{DynamicResource DangerBrush}"/>
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="ToneCardBorder" TargetType="Border" BasedOn="{StaticResource Card}">
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="ok">
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="warn">
+        <Setter Property="BorderBrush" Value="{DynamicResource WarnBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="error">
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="danger">
+        <Setter Property="BorderBrush" Value="{DynamicResource DangerBorderBrush}"/>
+      </DataTrigger>
+    </Style.Triggers>
   </Style>
 
 </ResourceDictionary>

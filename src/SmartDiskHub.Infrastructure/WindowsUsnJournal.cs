@@ -96,10 +96,9 @@ public sealed class WindowsUsnJournal
                 var directory=(attributes&FileAttributes.Directory)!=0;
                 if(directory!=target.Directory || (directory && (attributes&(Cloud|FileAttributes.ReparsePoint))!=0)) return null;
                 var kind=directory?CatalogueItemKind.Folder:CatalogueItemKind.File;
-                var detail=(attributes&Cloud)!=0?"Cloud only: saved metadata without downloading content.":null;
+                var detail=(attributes&Cloud)!=0?SystemFileFilter.CloudPlaceholderDisplayText:null;
                 if(detail is not null) kind=CatalogueItemKind.Issue;
-                if(directory && (name.Equals("$Recycle.Bin",StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("System Volume Information",StringComparison.OrdinalIgnoreCase) || exclusions?.Contains(name)==true)) continue;
+                if(directory && (SystemFileFilter.IsWindowsSystemExcludedFolderName(name) || exclusions?.Contains(name)==true)) continue;
                 if(kind==CatalogueItemKind.File)
                 {
                     // Metadata-only open detects existing hard links and avoids following a reparse point.
@@ -122,8 +121,7 @@ public sealed class WindowsUsnJournal
         var current=root;
         foreach(var part in relative.Split('/',StringSplitOptions.RemoveEmptyEntries))
         {
-            if(part.Equals("$Recycle.Bin",StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("System Volume Information",StringComparison.OrdinalIgnoreCase) || exclusions?.Contains(part)==true) return true;
+            if(SystemFileFilter.IsWindowsSystemExcludedFolderName(part) || exclusions?.Contains(part)==true) return true;
             current=Path.Combine(current,part);
             if((File.GetAttributes(current)&(FileAttributes.ReparsePoint|Cloud))!=0) return true;
         }

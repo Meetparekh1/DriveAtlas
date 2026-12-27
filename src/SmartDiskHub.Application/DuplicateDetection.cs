@@ -28,7 +28,10 @@ public sealed record DuplicateScanOptions(
     int ReadBufferBytes=256*1024,
     IReadOnlyList<string>? IncludeFolders=null,
     IReadOnlyList<string>? ExcludeFolders=null,
-    bool IncludeSystemAndHidden=false);
+    bool IncludeSystemAndHidden=false,
+    bool LimitHashingReadSpeed=false,
+    int MaxHashingBytesPerSecond=0,
+    IReadOnlyDictionary<string,int>? MaxHashingBytesPerSecondByDrive=null);
 
 public interface IDuplicateDetectionService
 {

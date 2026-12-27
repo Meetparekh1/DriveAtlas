@@ -34,10 +34,15 @@ public sealed partial class SettingsViewModel : PageViewModelBase
     [ObservableProperty] private bool _compactMode;
     [ObservableProperty] private bool _animationsEnabled = true;
     [ObservableProperty] private bool _startWithWindows;
+    [ObservableProperty] private string _closeWindowAction = "Tray";
     [ObservableProperty] private bool _trayHealthAlerts;
     [ObservableProperty] private bool _skipSleeping = true;
     [ObservableProperty] private int _pauseTemperature = 60;
     [ObservableProperty] private int _scanLimit;
+    [ObservableProperty] private int _cleanerMinimumAgeHours = 24;
+    [ObservableProperty] private bool _limitHashingReadSpeed;
+    [ObservableProperty] private int _hashingMaxReadMiBpsSsd = 150;
+    [ObservableProperty] private int _hashingMaxReadMiBpsHdd = 50;
     [ObservableProperty] private DriveProfile _profile = DriveProfile.Balanced;
     [ObservableProperty] private string _excludedFoldersText = "";
     [ObservableProperty] private int _idleMinutes;
@@ -60,6 +65,8 @@ public sealed partial class SettingsViewModel : PageViewModelBase
 
     public bool IsBlurSliderEnabled => !string.Equals(PerformanceMode, "Low", StringComparison.OrdinalIgnoreCase);
     public string BlurSliderTooltip => IsBlurSliderEnabled ? "Adjust backdrop blur (0–40 px)" : "Disabled in Low performance mode";
+    public bool IsAccentPickerEnabled => !string.Equals(StyleMode, "Glass", StringComparison.OrdinalIgnoreCase);
+    public string AccentPickerNote => IsAccentPickerEnabled ? "Buttons and highlights" : "Glass uses its own blue accent";
 
     public IReadOnlyList<string> SolidPresets { get; } =
         ["#5B8CF0", "#1E293B", "#0F172A", "#312E81", "#065F46", "#7C2D12", "#831843", "#3F3F46"];
@@ -88,6 +95,7 @@ public sealed partial class SettingsViewModel : PageViewModelBase
 
     public IRelayCommand<string> SelectSectionCommand { get; }
     public IRelayCommand<string> SetStyleCommand { get; }
+    public IRelayCommand<string> SetCloseWindowActionCommand { get; }
     public IRelayCommand<string> SetThemeCommand { get; }
     public IRelayCommand<string> SetAccentCommand { get; }
     public IRelayCommand<string> SetPerformanceModeCommand { get; }
@@ -137,7 +145,18 @@ public sealed partial class SettingsViewModel : PageViewModelBase
             var url = DiagnosticReportService.BuildGitHubIssueUrl("", "", null);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
         });
-        SetStyleCommand = new RelayCommand<string>(s => { if (s is "Flat" or "Glass") { StyleMode = s; ApplyLivePreview(); UpdateRamEstimate(); } });
+        SetStyleCommand = new RelayCommand<string>(s =>
+        {
+            if (s is "Flat" or "Glass")
+            {
+                StyleMode = s;
+                OnPropertyChanged(nameof(IsAccentPickerEnabled));
+                OnPropertyChanged(nameof(AccentPickerNote));
+                ApplyLivePreview();
+                UpdateRamEstimate();
+            }
+        });
+        SetCloseWindowActionCommand = new RelayCommand<string>(a => { if (a is "Tray" or "Exit") CloseWindowAction = a; });
         SetThemeCommand = new RelayCommand<string>(t => { if (t is "Light" or "Dark" or "System") { ThemeMode = t; ApplyLivePreview(); } });
         SetAccentCommand = new RelayCommand<string>(a => { if (!string.IsNullOrWhiteSpace(a)) { AccentTheme = a; ApplyLivePreview(); } });
         SetPerformanceModeCommand = new RelayCommand<string>(p =>
@@ -225,14 +244,26 @@ public sealed partial class SettingsViewModel : PageViewModelBase
         LoadFromWorkspace();
         UpdateRamEstimate();
         StartRamTimer();
-        _ = ReloadCloudAccountsAsync();
-        _ = CheckHelloAsync();
+        ReloadCloudAccountsAsync().SafeFireAndForget(context: "ReloadCloudAccounts");
+        CheckHelloAsync().SafeFireAndForget(context: "CheckHello");
     }
 
     public override void OnNavigatedFrom()
     {
         StopRamTimer();
         base.OnNavigatedFrom();
+    }
+
+    public override void OnEvictedFromCache()
+    {
+        if (_ramTimer is not null)
+        {
+            _ramTimer.Stop();
+            _ramTimer.Tick -= OnRamTimerTick;
+            _ramTimer = null;
+        }
+        _ws.Messenger.UnregisterAll(this);
+        base.OnEvictedFromCache();
     }
 
     private void StartRamTimer()
@@ -246,9 +277,11 @@ public sealed partial class SettingsViewModel : PageViewModelBase
         {
             Interval = TimeSpan.FromSeconds(2)
         };
-        _ramTimer.Tick += (_, _) => UpdateRamEstimate();
+        _ramTimer.Tick += OnRamTimerTick;
         _ramTimer.Start();
     }
+
+    private void OnRamTimerTick(object? sender, EventArgs e) => UpdateRamEstimate();
 
     private void StopRamTimer()
     {
@@ -258,12 +291,20 @@ public sealed partial class SettingsViewModel : PageViewModelBase
     private void UpdateRamEstimate()
     {
         var profile = PerformanceProfile.Parse(PerformanceMode);
-        var (idle, scan) = profile.EstimateRamMb(glassActive: StyleMode == "Glass");
+        var win = System.Windows.Application.Current?.MainWindow;
+        var winW = win is { ActualWidth: > 0 } ? win.ActualWidth : 1440.0;
+        var winH = win is { ActualHeight: > 0 } ? win.ActualHeight : 900.0;
+        var dpiScale = win is not null
+            ? System.Windows.Media.VisualTreeHelper.GetDpi(win).DpiScaleX
+            : 1.0;
+        if (dpiScale <= 0) dpiScale = 1.0;
+
+        var (idle, scan) = profile.EstimateRamMb(winW, winH, dpiScale, glassActive: StyleMode == "Glass");
         var pwsMb = PerformanceProfile.GetPrivateWorkingSetMb();
         var commitMb = PerformanceProfile.GetPrivateCommitMb();
         RamEstimateText = $"Estimated: ~{idle} MB idle · up to ~{scan} MB while scanning";
         RamNowText = $"Memory (Task Manager): {pwsMb} MB";
-        RamCommitTooltip = $"Private Working Set: {pwsMb} MB · Private Commit: {commitMb} MB";
+        RamCommitTooltip = $"Private Working Set: {pwsMb} MB · Private Commit: {commitMb} MB · Window {winW:F0}×{winH:F0} @ {dpiScale:F2}x";
         PerformanceNote = profile.TradeoffSummary;
     }
 
@@ -292,10 +333,15 @@ public sealed partial class SettingsViewModel : PageViewModelBase
         CompactMode = s.CompactMode;
         AnimationsEnabled = s.AnimationsEnabled;
         StartWithWindows = s.StartWithWindows;
+        CloseWindowAction = s.CloseWindowAction is "Tray" or "Exit" ? s.CloseWindowAction : "Tray";
         TrayHealthAlerts = s.TrayHealthAlerts;
         SkipSleeping = s.SkipSleeping;
         PauseTemperature = s.PauseTemperature;
         ScanLimit = s.ScanLimit;
+        CleanerMinimumAgeHours = s.CleanerMinimumAgeHours;
+        LimitHashingReadSpeed = s.LimitHashingReadSpeed;
+        HashingMaxReadMiBpsSsd = s.HashingMaxReadMiBpsSsd;
+        HashingMaxReadMiBpsHdd = s.HashingMaxReadMiBpsHdd;
         Profile = s.Profile;
         IdleMinutes = s.IdleMinutes;
         LockEnabled = s.LockEnabled;
@@ -350,20 +396,33 @@ public sealed partial class SettingsViewModel : PageViewModelBase
         }
     }
 
+    public string ProfileDescription => Profile switch
+    {
+        DriveProfile.Performance => "Performance — Uses higher parallelism on SSDs/NVMe for fastest indexing & duplicate checks. Best when plugged into AC power with good cooling.",
+        DriveProfile.Eco => "Eco — Lower concurrency and gentler disk reads to keep laptops cool, quiet, and battery-friendly during background scans.",
+        DriveProfile.Preservation => "Preservation — Single-threaded sequential reads, strict sleeping-drive skipping, and thermal pauses to protect older or fragile HDDs.",
+        _ => "Balanced — Recommended default. Adaptive workers per drive type, smart USN journal sync, thermal protection, and smooth responsiveness."
+    };
+
+    partial void OnProfileChanged(DriveProfile value) => OnPropertyChanged(nameof(ProfileDescription));
+
     private void ResetAppearance()
     {
         BackgroundImageService.ClearAppDataBackgrounds(DataFolderPath);
-        BackgroundType = "Default";
+        StyleMode = "Glass";
+        ThemeMode = "Light";
+        BackgroundType = "Image";
         BackgroundSolidHex = "#5B8CF0";
-        BackgroundImagePath = null;
+        BackgroundImagePath = BackgroundImageService.DefaultWallpaperKey;
         BackgroundImageFit = "Fill";
-        BackgroundImagePosition = "Centre";
+        BackgroundImagePosition = "Top";
         BackgroundDimPercent = 35;
-        GlassBlurRadius = StyleMode == "Glass" ? 24 : 0;
-        CardOpacityPercent = ThemeService.ResolveIsLight(ThemeMode) ? 65 : 55;
+        GlassBlurRadius = 40;
+        CardOpacityPercent = 40;
         ReduceTransparencyMode = "FollowWindows";
+        AnimationsMode = "Reduced";
         ApplyLivePreview();
-        _ws.Toasts.Show("Appearance reset", "Restored default background, blur, and opacity.", "ok");
+        _ws.Toasts.Show("Appearance reset", "Restored default Glass Light theme and wallpaper.", "ok");
     }
 
     private void ApplyLivePreview()
@@ -412,10 +471,15 @@ public sealed partial class SettingsViewModel : PageViewModelBase
             CompactMode = CompactMode,
             AnimationsEnabled = AnimationsEnabled,
             StartWithWindows = StartWithWindows,
+            CloseWindowAction = CloseWindowAction,
             TrayHealthAlerts = TrayHealthAlerts,
             SkipSleeping = SkipSleeping,
             PauseTemperature = Math.Clamp(PauseTemperature, 35, 85),
             ScanLimit = Math.Clamp(ScanLimit, 0, 4096),
+            CleanerMinimumAgeHours = Math.Clamp(CleanerMinimumAgeHours, 0, 720),
+            LimitHashingReadSpeed = LimitHashingReadSpeed,
+            HashingMaxReadMiBpsSsd = Math.Clamp(HashingMaxReadMiBpsSsd, 1, 10_000),
+            HashingMaxReadMiBpsHdd = Math.Clamp(HashingMaxReadMiBpsHdd, 1, 10_000),
             Profile = Profile,
             IdleMinutes = IdleMinutes,
             ExcludedFolders = excluded,

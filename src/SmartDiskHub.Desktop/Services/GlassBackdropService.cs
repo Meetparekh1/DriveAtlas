@@ -18,6 +18,7 @@ public sealed class GlassBackdropService
     public static GlassBackdropService Instance { get; } = new();
 
     public const double QuarterScale = 0.25;
+    public const double MaxRenderBudgetMs = 30.0;
 
     public BitmapSource? BlurredBitmap { get; private set; }
     public double LogicalWidth { get; private set; }
@@ -46,6 +47,8 @@ public sealed class GlassBackdropService
     public double EffectiveCardOpacity { get; private set; } = 0.65;
     public double EffectiveDim { get; private set; } = 0.35;
     public double WorstContrastRatio { get; private set; } = 7.0;
+    public bool IsBackdropDark { get; private set; } = true;
+    public bool IsSidebarBackdropDark { get; private set; } = true;
     public bool HasCustomBackground => BackgroundType is "Solid" or "Image";
 
     public bool ShouldUseBlur => IsGlassActive && FallbackReason is null && BlurredBitmap is not null;
@@ -54,14 +57,41 @@ public sealed class GlassBackdropService
 
     private DispatcherTimer? _debounce;
     private double _pendingW, _pendingH, _pendingDpiX = 1.0, _pendingDpiY = 1.0;
-    private double _lastBuiltW, _lastBuiltH, _lastBuiltDpiX;
+    private double _lastBuiltW, _lastBuiltH, _lastBuiltDpiX, _lastBuiltDpiY;
     private bool _lastBuiltIsDark;
+    private string _lastBuiltBackgroundType = "Default";
+    private Color _lastBuiltSolidColor;
+    private int _lastBuiltBlurRadius;
+    private int _consecutiveSlowRenders;
+    private WeakReference<BitmapSource>? _lastBuiltCustomImage;
 
-    public Rect ScaleViewbox(Rect windowRect) => new(
-        windowRect.X * BackdropScale,
-        windowRect.Y * BackdropScale,
-        Math.Max(1.0, windowRect.Width * BackdropScale),
-        Math.Max(1.0, windowRect.Height * BackdropScale));
+    public bool NeedsRebuild(double width, double height, double dpiX, double dpiY)
+    {
+        if (BlurredBitmap is null || _lastBuiltW <= 0 || _lastBuiltH <= 0) return true;
+        if (_lastBuiltIsDark != IsGlassDark) return true;
+        if (Math.Abs(dpiX - _lastBuiltDpiX) >= 0.01 || Math.Abs(dpiY - _lastBuiltDpiY) >= 0.01) return true;
+        if (Math.Abs(width - _lastBuiltW) > 2.0) return true;
+        if (Math.Abs(height - _lastBuiltH) > 2.0) return true;
+        if (!string.Equals(_lastBuiltBackgroundType, BackgroundType, StringComparison.Ordinal)) return true;
+        if (_lastBuiltSolidColor != SolidColor) return true;
+        if (_lastBuiltBlurRadius != BlurRadiusPx) return true;
+
+        BitmapSource? prevImg = null;
+        _lastBuiltCustomImage?.TryGetTarget(out prevImg);
+        if (!ReferenceEquals(prevImg, CustomImage)) return true;
+        return false;
+    }
+
+    public Rect ScaleViewbox(Rect windowRect)
+    {
+        var maxW = LogicalWidth > 0 ? LogicalWidth * BackdropScale : double.MaxValue;
+        var maxH = LogicalHeight > 0 ? LogicalHeight * BackdropScale : double.MaxValue;
+        var x = Math.Clamp(windowRect.X * BackdropScale, 0.0, Math.Max(0.0, maxW - 1.0));
+        var y = Math.Clamp(windowRect.Y * BackdropScale, 0.0, Math.Max(0.0, maxH - 1.0));
+        var w = Math.Max(1.0, Math.Min(windowRect.Width * BackdropScale, maxW - x));
+        var h = Math.Max(1.0, Math.Min(windowRect.Height * BackdropScale, maxH - y));
+        return new Rect(x, y, w, h);
+    }
 
     public void SetState(bool active, bool isDark, bool allowPerfBlur, bool transparencyEnabled, int renderTier, bool isHighContrast)
     {
@@ -69,6 +99,7 @@ public sealed class GlassBackdropService
         var allow = active && fallback is null;
 
         var changed = IsGlassActive != active || IsGlassDark != isDark || AllowBlur != allow || FallbackReason != fallback;
+        if (changed) _consecutiveSlowRenders = 0;
         IsGlassActive = active;
         IsGlassDark = isDark;
         AllowBlur = allow;
@@ -126,16 +157,25 @@ public sealed class GlassBackdropService
         BlurRadiusPx = Math.Clamp(blurRadiusPx, 0, 40);
         RequestedCardOpacity = Math.Clamp(cardOpacityPercent / 100.0, 0.40, 0.90);
 
-        UpdateEffectiveContrast(BlurredBitmap);
-        _lastBuiltW = 0; // force rebuild when appearance changes
+        UpdateEffectiveContrast(customImage ?? BlurredBitmap);
         BackdropUpdated?.Invoke();
+    }
+
+    public void ResetSlowRenderCounter() => _consecutiveSlowRenders = 0;
+
+    private Color ResolveThemeBgColor()
+    {
+        if (SystemParameters.HighContrast)
+            return SystemColors.WindowColor;
+        // 7.8: Always use flat theme BgColor as fill for the overscan host, never Glass's blue (#5B8CF0).
+        return IsGlassDark ? Color.FromRgb(0x0F, 0x10, 0x12) : Color.FromRgb(0xF6, 0xF6, 0xF3);
     }
 
     private void UpdateEffectiveContrast(BitmapSource? sampleBmp)
     {
         var fallbackColor = BackgroundType == "Solid"
             ? SolidColor
-            : (IsGlassDark ? Color.FromRgb(0x09, 0x0A, 0x0D) : Color.FromRgb(0x5B, 0x8C, 0xF0));
+            : ResolveThemeBgColor();
         var sampleRect = sampleBmp is not null
             ? new Rect(0, 0, sampleBmp.PixelWidth, sampleBmp.PixelHeight)
             : new Rect(0, 0, 1, 1);
@@ -145,6 +185,19 @@ public sealed class GlassBackdropService
         EffectiveCardOpacity = res.EffectiveOpacity;
         EffectiveDim = res.EffectiveDim;
         WorstContrastRatio = res.WorstContrastRatio;
+
+        var effectiveSample = sampleBmp ?? CustomImage;
+        IsBackdropDark = ContrastEnforcementService.IsBackgroundDark(effectiveSample, fallbackColor);
+        if (effectiveSample is not null && effectiveSample.PixelWidth > 0 && effectiveSample.PixelHeight > 0)
+        {
+            var sidebarW = Math.Max(1, effectiveSample.PixelWidth * 0.22);
+            var sidebarRect = new Rect(0, 0, sidebarW, effectiveSample.PixelHeight);
+            IsSidebarBackdropDark = ContrastEnforcementService.IsBackgroundDark(effectiveSample, fallbackColor, sidebarRect);
+        }
+        else
+        {
+            IsSidebarBackdropDark = IsBackdropDark;
+        }
     }
 
     public void ScheduleRebuild(double width, double height, double dpiX = 1.0, double dpiY = 1.0, bool immediate = false)
@@ -153,13 +206,8 @@ public sealed class GlassBackdropService
         var normDpiX = dpiX > 0 ? dpiX : 1.0;
         var normDpiY = dpiY > 0 ? dpiY : 1.0;
 
-        if (!immediate && BlurredBitmap is not null && _lastBuiltW > 0 && _lastBuiltIsDark == IsGlassDark &&
-            Math.Abs(normDpiX - _lastBuiltDpiX) < 0.01 &&
-            Math.Abs(width - _lastBuiltW) <= _lastBuiltW * 0.10 &&
-            Math.Abs(height - _lastBuiltH) <= _lastBuiltH * 0.10)
-        {
+        if (!immediate && !NeedsRebuild(width, height, normDpiX, normDpiY))
             return;
-        }
 
         _pendingW = width;
         _pendingH = height;
@@ -216,15 +264,27 @@ public sealed class GlassBackdropService
             rawRtb.Freeze();
 
             // Render quarter-resolution backdrop (1/4 width x 1/4 height, 1/4 blur radius -> 1/16 memory).
+            // 7.8: Use 2x blur radius overscan on each side and crop back; fill with flat theme BgColor (never blue).
             var scaledW = width * scale;
             var scaledH = height * scale;
             var blurRadius = BlurRadiusPx * scale;
+            var overscanDip = Math.Ceiling(blurRadius * 2.0);
+            var overscanPxW = (int)Math.Ceiling(overscanDip * dpiX);
+            var overscanPxH = (int)Math.Ceiling(overscanDip * dpiY);
+            var hostW = scaledW + overscanDip * 2.0;
+            var hostH = scaledH + overscanDip * 2.0;
+            var hostPxW = Math.Max(1, pxW + overscanPxW * 2);
+            var hostPxH = Math.Max(1, pxH + overscanPxH * 2);
+            var fillBg = new SolidColorBrush(ResolveThemeBgColor());
+            fillBg.Freeze();
+
             var img = new Image
             {
                 Source = rawRtb,
                 Width = scaledW,
                 Height = scaledH,
                 Stretch = Stretch.Fill,
+                Margin = new Thickness(overscanDip),
                 Effect = blurRadius > 0.1
                     ? new BlurEffect
                     {
@@ -236,26 +296,61 @@ public sealed class GlassBackdropService
             };
             var host = new Border
             {
-                Width = scaledW,
-                Height = scaledH,
-                Background = new SolidColorBrush(IsGlassDark ? Color.FromRgb(0x09, 0x0A, 0x0D) : Color.FromRgb(0x5B, 0x8C, 0xF0)),
+                Width = hostW,
+                Height = hostH,
+                Background = fillBg,
                 Child = img,
                 Visibility = Visibility.Visible
             };
-            host.Measure(new Size(scaledW, scaledH));
-            host.Arrange(new Rect(0, 0, scaledW, scaledH));
+            host.Measure(new Size(hostW, hostH));
+            host.Arrange(new Rect(0, 0, hostW, hostH));
             host.UpdateLayout();
 
-            var blurred = new RenderTargetBitmap(pxW, pxH, 96.0 * dpiX, 96.0 * dpiY, PixelFormats.Pbgra32);
-            blurred.Render(host);
-            blurred.Freeze();
+            var overscanRtb = new RenderTargetBitmap(hostPxW, hostPxH, 96.0 * dpiX, 96.0 * dpiY, PixelFormats.Pbgra32);
+            // Measure the actual blur render pass (excluding one-time WPF element layout)
+            // so a cold first-frame layout spike does not permanently disable Glass blur.
+            sw.Restart();
+            overscanRtb.Render(host);
+            sw.Stop();
+            overscanRtb.Freeze();
+
+            BitmapSource blurred;
+            if (overscanPxW > 0 || overscanPxH > 0)
+            {
+                var cropW = Math.Max(1, Math.Min(pxW, overscanRtb.PixelWidth - overscanPxW));
+                var cropH = Math.Max(1, Math.Min(pxH, overscanRtb.PixelHeight - overscanPxH));
+                var cropped = new CroppedBitmap(overscanRtb, new Int32Rect(overscanPxW, overscanPxH, cropW, cropH));
+                cropped.Freeze();
+                blurred = cropped;
+            }
+            else
+            {
+                blurred = overscanRtb;
+            }
 
             if (!HasNonEmptyPixels(blurred))
                 Trace.TraceWarning("[Glass] Rendered blur bitmap appears empty ({0}x{1}).", pxW, pxH);
 
-            sw.Stop();
+            LastRenderMs = sw.Elapsed.TotalMilliseconds;
+            Trace.TraceInformation("[Glass] Backdrop rendered in {0:F1} ms ({1}x{2})", LastRenderMs, pxW, pxH);
+
+            // Keep the already-rendered cached bitmap even if a single cold render ran long;
+            // it costs 0 ms per frame once cached. Only fall back if consecutive renders are slow.
+            if (LastRenderMs > MaxRenderBudgetMs && _consecutiveSlowRenders >= 2)
+            {
+                FallbackReason = $"Blur render took {LastRenderMs:F1} ms (> {MaxRenderBudgetMs:F0} ms); falling back to flat frost";
+                AllowBlur = false;
+                BlurredBitmap = null;
+                BitmapPixelWidth = 0;
+                BitmapPixelHeight = 0;
+                Trace.TraceWarning("[Glass] {0}", FallbackReason);
+                BackdropUpdated?.Invoke();
+                return;
+            }
+            _consecutiveSlowRenders = LastRenderMs > MaxRenderBudgetMs ? _consecutiveSlowRenders + 1 : 0;
+
             BlurredBitmap = blurred;
-            UpdateEffectiveContrast(blurred);
+            UpdateEffectiveContrast(CustomImage ?? blurred);
             BackdropScale = scale;
             LogicalWidth = width;
             LogicalHeight = height;
@@ -266,8 +361,12 @@ public sealed class GlassBackdropService
             _lastBuiltW = width;
             _lastBuiltH = height;
             _lastBuiltDpiX = dpiX;
+            _lastBuiltDpiY = dpiY;
             _lastBuiltIsDark = IsGlassDark;
-            LastRenderMs = sw.Elapsed.TotalMilliseconds;
+            _lastBuiltBackgroundType = BackgroundType;
+            _lastBuiltSolidColor = SolidColor;
+            _lastBuiltBlurRadius = BlurRadiusPx;
+            _lastBuiltCustomImage = CustomImage is null ? null : new WeakReference<BitmapSource>(CustomImage);
             BackdropUpdated?.Invoke();
         }
         catch (Exception ex)

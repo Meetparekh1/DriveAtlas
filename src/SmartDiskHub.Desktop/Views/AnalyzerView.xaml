@@ -319,8 +319,7 @@
                 <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,8">
                   <Grid>
                     <TextBlock Text="Change this week" Style="{StaticResource CaptionText}"/>
-                    <TextBlock Text="{Binding DetailWeeklyChange}" FontFamily="{StaticResource MonoFont}" FontSize="12" HorizontalAlignment="Right"
-                               Foreground="{Binding DetailWeeklyTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=fg}"/>
+                    <TextBlock Text="{Binding DetailWeeklyChange}" Style="{StaticResource ToneText}" Tag="{Binding DetailWeeklyTone}" FontSize="12" HorizontalAlignment="Right"/>
                   </Grid>
                 </Border>
                 <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,8">

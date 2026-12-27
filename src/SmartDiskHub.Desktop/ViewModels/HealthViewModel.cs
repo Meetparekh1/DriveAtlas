@@ -69,6 +69,12 @@ public sealed partial class HealthViewModel : PageViewModelBase
         else RebuildCardsAndMetrics();
     }
 
+    public override void OnEvictedFromCache()
+    {
+        _ws.Messenger.UnregisterAll(this);
+        base.OnEvictedFromCache();
+    }
+
     private async Task ReadAllHealthAsync()
     {
         IsLoading = true;

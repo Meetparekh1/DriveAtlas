@@ -55,10 +55,13 @@ public static class DiagnosticReportService
         var settingsJson = JsonSerializer.Serialize(sanitized, new JsonSerializerOptions { WriteIndented = true });
         WriteEntry(archive, "settings-redacted.json", AppLogService.Redact(settingsJson));
 
-        // 3. Logs (re-sanitized before zipping)
+        // 3. Logs (re-sanitized before zipping, including non-rotating first-error session log)
         if (Directory.Exists(logDirectory))
         {
-            foreach (var logFile in Directory.GetFiles(logDirectory, "app.log*"))
+            var logFiles = Directory.GetFiles(logDirectory, "app.log*")
+                .Concat(Directory.GetFiles(logDirectory, AppLogService.FirstErrorFileName))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var logFile in logFiles)
             {
                 try
                 {

@@ -50,6 +50,11 @@ public sealed class LineChart : FrameworkElement
         set => SetValue(MaxYProperty, value);
     }
 
+    public LineChart()
+    {
+        Services.ThemeService.SubscribeWeak(this, static el => el.InvalidateVisual());
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         var w = ActualWidth;

@@ -160,11 +160,12 @@ public static class ShellPreviewService
         try
         {
             if (!File.Exists(path)) return null;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.CacheOption = BitmapCacheOption.OnLoad;
             bi.DecodePixelWidth = 480;
-            bi.UriSource = new Uri(path, UriKind.Absolute);
+            bi.StreamSource = stream;
             bi.EndInit();
             bi.Freeze();
             return bi;

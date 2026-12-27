@@ -51,6 +51,11 @@ public sealed class SegmentedBar : FrameworkElement
         set => SetValue(GapProperty, value);
     }
 
+    public SegmentedBar()
+    {
+        Services.ThemeService.SubscribeWeak(this, static el => el.InvalidateVisual());
+    }
+
     protected override Size MeasureOverride(Size availableSize) =>
         new(double.IsInfinity(availableSize.Width) ? 200 : availableSize.Width, BarHeight);
 

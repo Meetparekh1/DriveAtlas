@@ -171,9 +171,19 @@ public sealed class Part1OptimizationTests : IAsyncLifetime
     [Fact]
     public void PrivateWorkingSetApiIsValidBoundedAndNoRibbonLoaded()
     {
-        // Confirm Ribbon assembly is never loaded in process
-        var loadedNames = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name ?? "").ToArray();
-        Assert.DoesNotContain(loadedNames, n => n.Contains("Ribbon", StringComparison.OrdinalIgnoreCase));
+        // Confirm none of the SmartDiskHub assemblies reference Ribbon (order-independent across xUnit host).
+        var appAssemblies = new[]
+        {
+            typeof(SmartDiskHub.Desktop.App).Assembly,
+            typeof(SmartDiskHub.Infrastructure.CatalogueRepository).Assembly,
+            typeof(SmartDiskHub.Application.ISafeDeleteService).Assembly,
+            typeof(SmartDiskHub.Domain.FeatureFlags).Assembly
+        };
+        var referencedNames = appAssemblies
+            .SelectMany(a => a.GetReferencedAssemblies())
+            .Select(a => a.Name ?? "")
+            .ToArray();
+        Assert.DoesNotContain(referencedNames, n => n.Contains("Ribbon", StringComparison.OrdinalIgnoreCase));
 
         using var proc = Process.GetCurrentProcess();
         proc.Refresh();

@@ -65,8 +65,7 @@
                     <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                   <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding HealthText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium"
-                               Foreground="{Binding HealthTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=fg}"
+                    <TextBlock Text="{Binding HealthText}" Style="{StaticResource ToneText}" Tag="{Binding HealthTone}" FontSize="13.5" FontWeight="Medium"
                                HorizontalAlignment="Right"/>
                     <TextBlock Text="{Binding TempText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
                                Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Right"/>
@@ -134,11 +133,8 @@
                 <DataGridTemplateColumn Header="STATUS" Width="74">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                      <Border CornerRadius="5" Padding="7,2" BorderThickness="1" HorizontalAlignment="Left"
-                              Background="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=bg}"
-                              BorderBrush="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=bd}">
-                        <TextBlock Text="{Binding Status}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
-                                   Foreground="{Binding StatusTone, Converter={StaticResource BadgeToneConverter}, ConverterParameter=fg}"/>
+                      <Border Style="{StaticResource ToneBadgeBorder}" Tag="{Binding StatusTone}" HorizontalAlignment="Left">
+                        <TextBlock Text="{Binding Status}" Style="{StaticResource ToneBadgeText}" Tag="{Binding StatusTone}" FontSize="10.5"/>
                       </Border>
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>

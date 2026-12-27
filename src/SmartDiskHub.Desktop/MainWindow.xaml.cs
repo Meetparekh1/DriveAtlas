@@ -50,9 +50,10 @@ public partial class MainWindow : Window
         ];
 
         _ws.PromptCallback = ShowPrompt;
+        _ws.DeletePreviewCallback = req => Controls.DeletePreviewDialog.ShowModal(this, req);
         _ws.ManageDriveCallback = ManageDriveDialog;
-        _ws.AssociateDriveCallback = AssociateDriveDialog;
-        _ws.IndexDriveCallback = IndexDriveDialog;
+        _ws.AssociateDriveCallback = row => AssociateDriveDialogAsync(row).SafeFireAndForget(context: "AssociateDriveDialog");
+        _ws.IndexDriveCallback = row => IndexDriveDialogAsync(row).SafeFireAndForget(context: "IndexDriveDialog");
         _ws.SaveFileCallback = SaveFileDialog;
         _ws.ConnectCloudCallback = ConnectCloudDialogAsync;
         _ws.Progress.ShowErrorDetailsCallback = (title, details) => ShowPrompt(title, details, "Close", "OK");
@@ -105,6 +106,7 @@ public partial class MainWindow : Window
         };
 
         GlassBackdropService.Instance.BackdropUpdated += () => Dispatcher.BeginInvoke(SyncBackdropLayer);
+        ThemeService.ThemeChanged += (_, _) => Dispatcher.BeginInvoke(SyncBackdropLayer);
 
         Loaded += async (_, _) =>
         {
@@ -112,7 +114,7 @@ public partial class MainWindow : Window
             if (startLocked && _ws.Settings.LockEnabled) RequestLock();
             await _ws.Catalogue.RefreshAsync();
             _ws.SyncDriveScopeOptions();
-            _ = _ws.Catalogue.ReadHealthCommand.ExecuteAsync(null);
+            _ws.Catalogue.ReadHealthCommand.ExecuteAsync(null).SafeFireAndForget(context: "ReadHealth");
         };
     }
 
@@ -197,6 +199,71 @@ public partial class MainWindow : Window
         RootGrid.Margin = new Thickness(0);
     }
 
+    private static readonly SolidColorBrush ScrimDarkBrush = CreateFrozenBrush(Color.FromArgb(0xD8, 0x10, 0x13, 0x1A));
+    private static readonly SolidColorBrush ScrimLightBrush = CreateFrozenBrush(Color.FromArgb(0xE0, 0xF8, 0xFA, 0xFC));
+    private static readonly SolidColorBrush AdaptiveLightText = CreateFrozenBrush(Color.FromRgb(0xF4, 0xF7, 0xFC));
+    private static readonly SolidColorBrush AdaptiveLightDim = CreateFrozenBrush(Color.FromRgb(0xC2, 0xCB, 0xDC));
+    private static readonly SolidColorBrush AdaptiveLightMute = CreateFrozenBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
+    private static readonly SolidColorBrush AdaptiveDarkText = CreateFrozenBrush(Color.FromRgb(0x0F, 0x17, 0x2A));
+    private static readonly SolidColorBrush AdaptiveDarkDim = CreateFrozenBrush(Color.FromRgb(0x33, 0x41, 0x55));
+    private static readonly SolidColorBrush AdaptiveDarkMute = CreateFrozenBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+
+    private static SolidColorBrush CreateFrozenBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    private void ApplyAdaptiveChromeContrast()
+    {
+        var svc = GlassBackdropService.Instance;
+        var app = System.Windows.Application.Current;
+        var themeText = app?.TryFindResource("TextBrush") as Brush;
+        var themeDim = app?.TryFindResource("TextDimBrush") as Brush;
+
+        if (!svc.HasCustomBackground)
+        {
+            SidebarBorder.Resources.Remove("TextBrush");
+            SidebarBorder.Resources.Remove("TextDimBrush");
+            SidebarBorder.Resources.Remove("TextMuteBrush");
+            Resources.Remove("TitleBarTextBrush");
+            if (themeText is not null) Resources["PageHeaderTextBrush"] = themeText;
+            if (themeDim is not null) Resources["PageHeaderDimBrush"] = themeDim;
+            MainContentBorder.SetResourceReference(Border.BackgroundProperty, "MainBgBrush");
+            if (!_shell.IsGlassActive)
+                SidebarBorder.SetResourceReference(Border.BackgroundProperty, "SidebarBrush");
+            return;
+        }
+
+        // Let the custom background image/solid show through behind cards in both Flat & Glass modes.
+        MainContentBorder.Background = Brushes.Transparent;
+
+        // Page header & title bar sit directly over the wallpaper in both Flat & Glass modes.
+        bool bgDark = svc.IsBackdropDark;
+        Resources["TitleBarTextBrush"] = bgDark ? AdaptiveLightText : AdaptiveDarkText;
+        Resources["PageHeaderTextBrush"] = bgDark ? AdaptiveLightText : AdaptiveDarkText;
+        Resources["PageHeaderDimBrush"] = bgDark ? AdaptiveLightDim : AdaptiveDarkDim;
+
+        if (_shell.IsGlassActive)
+        {
+            // Glass sidebar is a frosted card tinted by the theme (light frost in Glass Light,
+            // dark frost in Glass Dark). Keep the theme's own text brushes so text stays legible.
+            SidebarBorder.Resources.Remove("TextBrush");
+            SidebarBorder.Resources.Remove("TextDimBrush");
+            SidebarBorder.Resources.Remove("TextMuteBrush");
+        }
+        else
+        {
+            // Flat + custom background: apply matching adaptive scrim and text brushes to the sidebar.
+            bool sidebarDark = svc.IsSidebarBackdropDark;
+            SidebarBorder.Resources["TextBrush"] = sidebarDark ? AdaptiveLightText : AdaptiveDarkText;
+            SidebarBorder.Resources["TextDimBrush"] = sidebarDark ? AdaptiveLightDim : AdaptiveDarkDim;
+            SidebarBorder.Resources["TextMuteBrush"] = sidebarDark ? AdaptiveLightMute : AdaptiveDarkMute;
+            SidebarBorder.Background = sidebarDark ? ScrimDarkBrush : ScrimLightBrush;
+        }
+    }
+
     private void SyncBackdropLayer()
     {
         var svc = GlassBackdropService.Instance;
@@ -208,9 +275,47 @@ public partial class MainWindow : Window
         GlassBackdrop.ImagePosition = svc.ImagePosition;
         GlassBackdrop.DimAlpha = svc.BackgroundType == "Default" ? 0.0 : svc.EffectiveDim;
         GlassBackdrop.Visibility = (_shell.IsGlassActive || svc.HasCustomBackground) ? Visibility.Visible : Visibility.Collapsed;
+        ApplyAdaptiveChromeContrast();
     }
 
     private bool _maxButtonPressed;
+    private System.Windows.Threading.DispatcherTimer? _settingChangeDebounce;
+    private bool _lastHighContrast = SystemParameters.HighContrast;
+
+    private static bool IsImmersiveColorSet(IntPtr lParam)
+    {
+        if (lParam == IntPtr.Zero) return false;
+        try
+        {
+            var s = Marshal.PtrToStringAuto(lParam);
+            return string.Equals(s, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private void ScheduleThemeReload()
+    {
+        _settingChangeDebounce ??= new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(300)
+        };
+        _settingChangeDebounce.Stop();
+        _settingChangeDebounce.Tick -= OnSettingChangeDebounceTick;
+        _settingChangeDebounce.Tick += OnSettingChangeDebounceTick;
+        _settingChangeDebounce.Start();
+    }
+
+    private void OnSettingChangeDebounceTick(object? sender, EventArgs e)
+    {
+        _settingChangeDebounce?.Stop();
+        if (!ThemeService.HasResolvedThemeChanged(_ws.Settings.ThemeMode, _ws.Settings.AccentTheme, _ws.Settings.StyleMode, _ws.Settings))
+            return;
+
+        var perf = PerformanceProfile.Parse(_ws.Settings.PerformanceMode);
+        ThemeService.Apply(_ws.Settings.ThemeMode, _ws.Settings.AccentTheme, _ws.Settings.StyleMode, this,
+            allowGlassBlur: perf.AllowGlassBlur, animationsMode: _ws.Settings.AnimationsMode, performanceMode: _ws.Settings.PerformanceMode, appearance: _ws.Settings);
+        SyncBackdropLayer();
+    }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -229,14 +334,12 @@ public partial class MainWindow : Window
                 handled = true;
                 return IntPtr.Zero;
 
-            case 0x001A: // WM_SETTINGCHANGE (Windows Theme / EnableTransparency / HighContrast)
-                Dispatcher.BeginInvoke(() =>
-                {
-                    var perf = PerformanceProfile.Parse(_ws.Settings.PerformanceMode);
-                    ThemeService.Apply(_ws.Settings.ThemeMode, _ws.Settings.AccentTheme, _ws.Settings.StyleMode, this,
-                        allowGlassBlur: perf.AllowGlassBlur, animationsMode: _ws.Settings.AnimationsMode, performanceMode: _ws.Settings.PerformanceMode, appearance: _ws.Settings);
-                    SyncBackdropLayer();
-                });
+            case 0x001A: // WM_SETTINGCHANGE — only ImmersiveColorSet or HighContrast change (7.3)
+                var hcNow = SystemParameters.HighContrast;
+                var hcChanged = hcNow != _lastHighContrast;
+                _lastHighContrast = hcNow;
+                if (hcChanged || IsImmersiveColorSet(lParam))
+                    Dispatcher.BeginInvoke(ScheduleThemeReload);
                 break;
 
             case WM_NCHITTEST:
@@ -337,21 +440,15 @@ public partial class MainWindow : Window
 
     private async Task<bool> ConnectCloudDialogAsync(DetectedCloudClient client)
     {
-        var dlg = new Window
+        var dlg = new ThemedDialog(this, $"Connect {client.DisplayName}")
         {
-            Title = $"Connect {client.DisplayName}",
-            Owner = this,
             Width = 500,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ResizeMode = ResizeMode.NoResize,
-            Background = (Brush)FindResource("DialogSurfaceBrush"),
-            Foreground = (Brush)FindResource("TextBrush")
+            SizeToContent = SizeToContent.Height
         };
 
         var sp = new StackPanel { Margin = new Thickness(24) };
         sp.Children.Add(new TextBlock { Text = client.DisplayName, FontSize = 18, FontWeight = FontWeights.SemiBold });
-        sp.Children.Add(new TextBlock
+        var body = new TextBlock
         {
             Text = client.IsConnected
                 ? $"Connected to:\n{client.LocalFolder}"
@@ -359,16 +456,18 @@ public partial class MainWindow : Window
                     ? "Select rclone.exe (or install rclone) to enable S3 / WebDAV remote backups."
                     : $"Choose your local {client.DisplayName} sync folder. Files mirrored here are uploaded automatically by the {client.DisplayName} desktop app.",
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 16),
-            Foreground = (Brush)FindResource("TextDimBrush")
-        });
+            Margin = new Thickness(0, 8, 0, 16)
+        };
+        body.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+        sp.Children.Add(body);
 
         var changed = false;
         var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
 
         if (!string.IsNullOrWhiteSpace(client.DownloadUrl))
         {
-            var dl = new Button { Content = $"Get {client.DisplayName}", Style = (Style)FindResource("GhostButton"), Margin = new Thickness(0, 0, 8, 4) };
+            var dl = new Button { Content = $"Get {client.DisplayName}", Margin = new Thickness(0, 0, 8, 4) };
+            dl.SetResourceReference(StyleProperty, "GhostButton");
             dl.Click += (_, _) =>
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(client.DownloadUrl) { UseShellExecute = true }); }
@@ -379,48 +478,61 @@ public partial class MainWindow : Window
 
         if (client.IsManual)
         {
-            var disc = new Button { Content = "Disconnect", Style = (Style)FindResource("DangerButton"), Margin = new Thickness(0, 0, 8, 4) };
-            disc.Click += async (_, _) =>
-            {
-                await _ws.StateStore.DeleteCloudLinkAsync(client.Provider);
-                _ws.Toasts.Show("Disconnected", $"{client.DisplayName} link removed.", "ok");
-                changed = true;
-                dlg.Close();
-            };
+            var disc = new Button { Content = "Disconnect", Margin = new Thickness(0, 0, 8, 4) };
+            disc.SetResourceReference(StyleProperty, "DangerButton");
+            disc.Click += (_, _) => DisconnectCloudAsync().SafeFireAndForget(context: "DisconnectCloud");
             row.Children.Add(disc);
+
+            async Task DisconnectCloudAsync()
+            {
+                try
+                {
+                    await _ws.StateStore.DeleteCloudLinkAsync(client.Provider);
+                    _ws.Toasts.Show("Disconnected", $"{client.DisplayName} link removed.", "ok");
+                    changed = true;
+                    dlg.Close();
+                }
+                catch (Exception ex) { _ws.Toasts.Show("Disconnect failed", ex.Message, "error"); }
+            }
         }
 
         var browse = new Button
         {
             Content = client.Provider == "Rclone" ? "Locate rclone.exe…" : "Choose folder…",
-            Style = (Style)FindResource("PrimaryButton"),
+            IsDefault = true,
             Margin = new Thickness(0, 0, 0, 4)
         };
-        browse.Click += async (_, _) =>
+        browse.SetResourceReference(StyleProperty, "PrimaryButton");
+        browse.Click += (_, _) => BrowseCloudAsync().SafeFireAndForget(context: "BrowseCloud");
+        async Task BrowseCloudAsync()
         {
-            if (client.Provider == "Rclone")
+            try
             {
-                var fd = new Microsoft.Win32.OpenFileDialog { Title = "Locate rclone.exe", Filter = "rclone executable (rclone.exe)|rclone.exe|All executables (*.exe)|*.exe" };
-                if (fd.ShowDialog(dlg) == true)
+                if (client.Provider == "Rclone")
                 {
-                    await _ws.StateStore.SaveCloudLinkAsync(client.Provider, fd.FileName);
-                    _ws.Toasts.Show("Connected", $"rclone linked: {fd.FileName}", "ok");
-                    changed = true;
-                    dlg.Close();
+                    var fd = new Microsoft.Win32.OpenFileDialog { Title = "Locate rclone.exe", Filter = "rclone executable (rclone.exe)|rclone.exe|All executables (*.exe)|*.exe" };
+                    if (fd.ShowDialog(dlg) == true)
+                    {
+                        await _ws.StateStore.SaveCloudLinkAsync(client.Provider, fd.FileName);
+                        _ws.Toasts.Show("Connected", $"rclone linked: {fd.FileName}", "ok");
+                        changed = true;
+                        dlg.Close();
+                    }
+                }
+                else
+                {
+                    var fd = new Microsoft.Win32.OpenFolderDialog { Title = $"Select {client.DisplayName} sync folder" };
+                    if (fd.ShowDialog(dlg) == true)
+                    {
+                        await _ws.StateStore.SaveCloudLinkAsync(client.Provider, fd.FolderName);
+                        _ws.Toasts.Show("Connected", $"{client.DisplayName} → {fd.FolderName}", "ok");
+                        changed = true;
+                        dlg.Close();
+                    }
                 }
             }
-            else
-            {
-                var fd = new Microsoft.Win32.OpenFolderDialog { Title = $"Select {client.DisplayName} sync folder" };
-                if (fd.ShowDialog(dlg) == true)
-                {
-                    await _ws.StateStore.SaveCloudLinkAsync(client.Provider, fd.FolderName);
-                    _ws.Toasts.Show("Connected", $"{client.DisplayName} → {fd.FolderName}", "ok");
-                    changed = true;
-                    dlg.Close();
-                }
-            }
-        };
+            catch (Exception ex) { _ws.Toasts.Show("Connect failed", ex.Message, "error"); }
+        }
         row.Children.Add(browse);
 
         sp.Children.Add(row);
@@ -539,25 +651,30 @@ public partial class MainWindow : Window
 
     private string ShowPrompt(string title, string message, string cancel, string accept, string? alternate = null)
     {
-        var dlg = new Window
+        var dlg = new ThemedDialog(this, title)
         {
-            Title = title, Owner = this, MinWidth = 460, MaxWidth = 600,
-            SizeToContent = SizeToContent.WidthAndHeight,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ResizeMode = ResizeMode.NoResize,
-            Background = (Brush)FindResource("DialogSurfaceBrush"),
-            Foreground = (Brush)FindResource("TextBrush")
+            MinWidth = 460,
+            MaxWidth = 600,
+            SizeToContent = SizeToContent.WidthAndHeight
         };
         var panel = new StackPanel { Margin = new Thickness(24) };
         panel.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 20), Foreground = (Brush)FindResource("TextDimBrush") });
+        var msg = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 20) };
+        msg.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+        panel.Children.Add(msg);
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var result = cancel;
         foreach (var label in new[] { cancel, alternate, accept })
         {
             if (label is null) continue;
-            var btn = new Button { Content = label, Margin = new Thickness(8, 0, 0, 0), IsCancel = label == cancel };
-            if (label == accept) btn.Style = (Style)FindResource("PrimaryButton");
+            var btn = new Button
+            {
+                Content = label,
+                Margin = new Thickness(8, 0, 0, 0),
+                IsCancel = label == cancel,
+                IsDefault = label == accept
+            };
+            if (label == accept) btn.SetResourceReference(StyleProperty, "PrimaryButton");
             if (label != cancel) btn.Click += (_, _) => { result = label; dlg.DialogResult = true; };
             row.Children.Add(btn);
         }
@@ -567,29 +684,39 @@ public partial class MainWindow : Window
         return result;
     }
 
-    private async void IndexDriveDialog(DriveRowViewModel row)
+    private async Task IndexDriveDialogAsync(DriveRowViewModel row)
     {
-        var res = ShowPrompt("Update offline catalogue",
-            $"Update the saved folder and file catalogue for {row.Title}?\n\nOnly names, paths, sizes, and modified dates are read.",
-            "Cancel", "Update index");
-        if (res == "Update index")
+        try
         {
-            await _ws.Catalogue.IndexAsync(row);
-            await _ws.RecordActivityAsync("index", "Index updated", $"{row.Title} · catalogue refreshed");
+            var res = ShowPrompt("Update offline catalogue",
+                $"Update the saved folder and file catalogue for {row.Title}?\n\nOnly names, paths, sizes, and modified dates are read.",
+                "Cancel", "Update index");
+            if (res == "Update index")
+            {
+                var ok = await _ws.Catalogue.IndexAsync(row);
+                if (ok)
+                    await _ws.RecordActivityAsync("index", "Index updated", $"{row.Title} · catalogue refreshed");
+            }
         }
+        catch (Exception ex) { _ws.Toasts.Show("Index failed", ex.Message, "error"); }
     }
 
-    private async void AssociateDriveDialog(DriveRowViewModel row)
+    private async Task AssociateDriveDialogAsync(DriveRowViewModel row)
     {
         try
         {
             var saved = await _ws.Catalogue.GetSavedAsync();
             var list = new ListBox { ItemsSource = saved.Select(s => s.Name).ToList(), Height = 160, Margin = new Thickness(0, 12, 0, 16) };
-            var dlg = new Window { Title = "Associate drive", Owner = this, Width = 460, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = (Brush)FindResource("DialogSurfaceBrush"), Foreground = (Brush)FindResource("TextBrush") };
+            var dlg = new ThemedDialog(this, "Associate drive")
+            {
+                Width = 460,
+                SizeToContent = SizeToContent.Height
+            };
             var sp = new StackPanel { Margin = new Thickness(24) };
             sp.Children.Add(new TextBlock { Text = $"Associate {row.Title} with a saved catalogue (or register new):", TextWrapping = TextWrapping.Wrap });
             sp.Children.Add(list);
-            var ok = new Button { Content = "Confirm", Style = (Style)FindResource("PrimaryButton"), HorizontalAlignment = HorizontalAlignment.Right };
+            var ok = new Button { Content = "Confirm", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right };
+            ok.SetResourceReference(StyleProperty, "PrimaryButton");
             ok.Click += (_, _) => dlg.DialogResult = true;
             sp.Children.Add(ok);
             dlg.Content = sp;
@@ -606,26 +733,42 @@ public partial class MainWindow : Window
     {
         if (row.Source.Saved is not { } drive) return;
         var nameBox = new TextBox { Text = drive.Name, Margin = new Thickness(0, 8, 0, 16) };
-        var dlg = new Window { Title = "Manage drive", Owner = this, Width = 440, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = (Brush)FindResource("DialogSurfaceBrush"), Foreground = (Brush)FindResource("TextBrush") };
+        var dlg = new ThemedDialog(this, "Manage drive")
+        {
+            Width = 440,
+            SizeToContent = SizeToContent.Height
+        };
         var sp = new StackPanel { Margin = new Thickness(24) };
         sp.Children.Add(new TextBlock { Text = "Drive nickname", FontWeight = FontWeights.SemiBold });
         sp.Children.Add(nameBox);
         var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var forget = new Button { Content = "Forget catalogue", Style = (Style)FindResource("DangerButton"), Margin = new Thickness(0, 0, 8, 0) };
-        var save = new Button { Content = "Save", Style = (Style)FindResource("PrimaryButton") };
-        forget.Click += async (_, _) =>
+        var forget = new Button { Content = "Forget catalogue", Margin = new Thickness(0, 0, 8, 0) };
+        forget.SetResourceReference(StyleProperty, "DangerButton");
+        var save = new Button { Content = "Save", IsDefault = true };
+        save.SetResourceReference(StyleProperty, "PrimaryButton");
+        forget.Click += (_, _) => ForgetDriveAsync().SafeFireAndForget(context: "ForgetDrive");
+        save.Click += (_, _) => SaveDriveNameAsync().SafeFireAndForget(context: "SaveDriveName");
+        async Task ForgetDriveAsync()
         {
-            if (ShowPrompt("Forget catalogue", $"Remove saved catalogue for {drive.Name}? Files stay intact.", "Cancel", "Forget") == "Forget")
+            try
             {
-                await _ws.Catalogue.ManageDriveAsync(drive.Id, null, true);
+                if (ShowPrompt("Forget catalogue", $"Remove saved catalogue for {drive.Name}? Files stay intact.", "Cancel", "Forget") == "Forget")
+                {
+                    await _ws.Catalogue.ManageDriveAsync(drive.Id, null, true);
+                    dlg.Close();
+                }
+            }
+            catch (Exception ex) { _ws.Toasts.Show("Forget failed", ex.Message, "error"); }
+        }
+        async Task SaveDriveNameAsync()
+        {
+            try
+            {
+                await _ws.Catalogue.ManageDriveAsync(drive.Id, nameBox.Text.Trim(), false);
                 dlg.Close();
             }
-        };
-        save.Click += async (_, _) =>
-        {
-            await _ws.Catalogue.ManageDriveAsync(drive.Id, nameBox.Text.Trim(), false);
-            dlg.Close();
-        };
+            catch (Exception ex) { _ws.Toasts.Show("Save failed", ex.Message, "error"); }
+        }
         btns.Children.Add(forget);
         btns.Children.Add(save);
         sp.Children.Add(btns);

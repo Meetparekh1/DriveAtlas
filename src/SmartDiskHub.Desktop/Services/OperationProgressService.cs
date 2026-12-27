@@ -41,6 +41,18 @@ public sealed partial class OperationProgressService : ObservableObject
     public event Action? OperationsChanged;
     public Action<string, string>? ShowErrorDetailsCallback { get; set; }
 
+    public int ActiveCount => _operations.Values.Count(o => o.IsActive);
+    public bool HasActive => ActiveCount > 0;
+
+    public void CancelAllActive()
+    {
+        foreach (var op in _operations.Values.Where(o => o.IsActive).ToArray())
+        {
+            try { op.CancelAction?.Invoke(); }
+            catch { }
+        }
+    }
+
     public IRelayCommand CancelPrimaryCommand { get; }
     public IRelayCommand DismissPrimaryCommand { get; }
     public IRelayCommand ShowDetailsCommand { get; }
@@ -97,6 +109,13 @@ public sealed partial class OperationProgressService : ObservableObject
 
     private void RefreshPrimary()
     {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted)
+        {
+            dispatcher.BeginInvoke(RefreshPrimary);
+            return;
+        }
+
         var active = _operations.Values.FirstOrDefault(o => o.IsActive)
                   ?? _operations.Values.FirstOrDefault(o => o.IsError);
 

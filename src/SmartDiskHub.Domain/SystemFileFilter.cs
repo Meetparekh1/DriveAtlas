@@ -1,71 +1,43 @@
+using SmartDiskHub.Domain.Safety;
+
 namespace SmartDiskHub.Domain;
 
+/// <summary>
+/// Read-only scan/analysis filter backed by <see cref="PathSafetyGuard"/> and <c>config/safety-rules.json</c>.
+/// No protected folder or system extension names are hard-coded in C#.
+/// </summary>
 public static class SystemFileFilter
 {
-    public static IReadOnlyList<string> DefaultExcludedFolders { get; } =
-    [
-        ".git",
-        "node_modules",
-        "Windows",
-        "Program Files",
-        "Program Files (x86)",
-        "ProgramData",
-        "Recovery",
-        "PerfLogs",
-        "$WinREAgent"
-    ];
+    private static readonly Lazy<PathSafetyGuard> DefaultGuard =
+        new(() => PathSafetyGuard.LoadFromFile());
 
-    private static readonly string[] SystemRootPrefixes =
-    [
-        "Windows/",
-        "Program Files/",
-        "Program Files (x86)/",
-        "ProgramData/",
-        "Recovery/",
-        "PerfLogs/",
-        "$WinREAgent/",
-        "$Recycle.Bin/",
-        "System Volume Information/"
-    ];
+    private static PathSafetyGuard? _overrideGuard;
 
-    private static readonly string[] SystemSubpathMarkers =
-    [
-        "/AppData/Local/Microsoft/Edge/",
-        "/AppData/Local/Google/Chrome/",
-        "/AppData/Local/Packages/",
-        "/AppData/Local/Temp/"
-    ];
+    public static PathSafetyGuard Guard => _overrideGuard ?? DefaultGuard.Value;
 
-    private static readonly HashSet<string> SystemExtensions = new(StringComparer.OrdinalIgnoreCase)
+    public static void Configure(PathSafetyGuard guard)
     {
-        ".dll", ".exe", ".sys", ".msi", ".cab", ".cat", ".ocx",
-        ".drv", ".evtx", ".etl", ".mui", ".winmd", ".pak"
-    };
-
-    public static bool IsSystemExtension(string? name)
-    {
-        if (string.IsNullOrEmpty(name)) return false;
-        var ext = Path.GetExtension(name);
-        return ext.Length > 0 && SystemExtensions.Contains(ext);
+        ArgumentNullException.ThrowIfNull(guard);
+        _overrideGuard = guard;
     }
 
-    public static bool IsSystemPath(string? relativePath)
-    {
-        if (string.IsNullOrWhiteSpace(relativePath)) return false;
-        var normalized = relativePath.Replace('\\', '/').TrimStart('/');
-        foreach (var prefix in SystemRootPrefixes)
-        {
-            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                normalized.Equals(prefix.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        foreach (var marker in SystemSubpathMarkers)
-        {
-            if (normalized.Contains(marker, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
+    public static IReadOnlyList<string> DefaultExcludedFolders =>
+        Guard.DefaultScanExcludedFolders;
+
+    public static bool IsProtectedFolderName(string? name) =>
+        Guard.IsAlwaysBlockedFolderName(name);
+
+    public static bool IsWindowsSystemExcludedFolderName(string? name) =>
+        Guard.IsWindowsSystemExcludedFolderName(name);
+
+    public static string CloudPlaceholderDisplayText =>
+        Guard.CloudPlaceholderDisplayText;
+
+    public static bool IsSystemExtension(string? name) =>
+        Guard.IsScanExcludedExtension(name);
+
+    public static bool IsSystemPath(string? relativePath) =>
+        Guard.IsSystemSubpath(relativePath);
 
     public static bool IsExcludedEntry(string? name, string? relativePath, CatalogueItemKind kind)
     {

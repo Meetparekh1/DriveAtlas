@@ -54,21 +54,41 @@
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <Grid>
-          <TextBox x:Name="QueryBox" Height="40" Padding="38,0,66,0" FontSize="14"
-                   Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                   AutomationProperties.Name="Search query">
-            <TextBox.InputBindings>
-              <KeyBinding Key="Return" Command="{Binding RunSearchCommand}"/>
-            </TextBox.InputBindings>
-          </TextBox>
-          <Path Data="{StaticResource IconSearch}" Stroke="{DynamicResource TextMuteBrush}" StrokeThickness="1.6"
-                Width="16" Height="16" Stretch="Uniform" HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False"/>
-          <Border BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="4" Padding="6,2"
-                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" IsHitTestVisible="False">
-            <TextBlock Text="Enter" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextDimBrush}"/>
-          </Border>
-        </Grid>
+        <Border Height="40" CornerRadius="{DynamicResource InputCornerRadius}"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderThickness="1">
+          <Border.Style>
+            <Style TargetType="Border">
+              <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=QueryBox}" Value="True">
+                  <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Path Data="{StaticResource IconSearch}" Stroke="{DynamicResource TextMuteBrush}" StrokeThickness="1.6"
+                  Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" Margin="12,0,8,0" IsHitTestVisible="False"/>
+            <TextBox x:Name="QueryBox" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                     Padding="0" FontSize="14" VerticalContentAlignment="Center"
+                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                     AutomationProperties.Name="Search query">
+              <TextBox.InputBindings>
+                <KeyBinding Key="Return" Command="{Binding RunSearchCommand}"/>
+              </TextBox.InputBindings>
+            </TextBox>
+            <Border Grid.Column="2" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="4" Padding="6,2"
+                    VerticalAlignment="Center" Margin="8,0,10,0" IsHitTestVisible="False">
+              <TextBlock Text="Enter" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextDimBrush}"/>
+            </Border>
+          </Grid>
+        </Border>
         <Button Grid.Column="1" Content="Search" Style="{StaticResource PrimaryButton}" Height="40" Margin="10,0,0,0"
                 Command="{Binding RunSearchCommand}"/>
       </Grid>
@@ -87,6 +107,8 @@
         <Button Content="Browse root" Style="{StaticResource ChipButton}" Margin="0,0,8,4" Command="{Binding BrowseRootCommand}"/>
         <Button Content="Up" Style="{StaticResource ChipButton}" Margin="0,0,8,4" Command="{Binding BrowseUpCommand}"
                 Visibility="{Binding CanBrowseUp, Converter={StaticResource BoolToVisibilityConverter}}"/>
+        <CheckBox Content="Match in folder names" IsChecked="{Binding MatchInFolderNames}"
+                  VerticalAlignment="Center" Margin="6,0,8,4" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
       </WrapPanel>
       <TextBlock Text="{Binding ShortQueryHint}" Style="{StaticResource CaptionText}" FontSize="11.5"
                  Margin="2,4,0,0" Foreground="{DynamicResource AccentBrush}"

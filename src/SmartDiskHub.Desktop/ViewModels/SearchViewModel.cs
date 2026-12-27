@@ -16,6 +16,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
     private readonly AppWorkspace _ws;
     private CancellationTokenSource? _previewCts;
     private CancellationTokenSource? _searchCts;
+    private int _searchId;
     private string? _searchCursor;
     private IndexedVolumeOption? _browsedVolume;
     private string _browsePath = "";
@@ -36,6 +37,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
     [ObservableProperty] private string _selectedDateFilter = "Any date";
     [ObservableProperty] private string _selectedAvailabilityFilter = "Any availability";
     [ObservableProperty] private string _selectedSortOrder = "Best match";
+    [ObservableProperty] private bool _matchInFolderNames;
     [ObservableProperty] private bool _canLoadMore;
     [ObservableProperty] private bool _canBrowseUp;
 
@@ -150,6 +152,9 @@ public sealed partial class SearchViewModel : PageViewModelBase
 
     public override void OnEvictedFromCache()
     {
+        _ws.Messenger.UnregisterAll(this);
+        _previewCts?.Cancel();
+        _searchCts?.Cancel();
         base.OnEvictedFromCache();
         Results.Clear();
         PreviewImage = null;
@@ -159,15 +164,23 @@ public sealed partial class SearchViewModel : PageViewModelBase
         CanLoadMore = false;
     }
 
+    partial void OnMatchInFolderNamesChanged(bool value)
+    {
+        if (!string.IsNullOrWhiteSpace(SearchText))
+            ExecuteTimedSearchAsync().SafeFireAndForget(context: "SearchFolderToggle");
+    }
+
     partial void OnSelectedItemChanged(CatalogueResultViewModel? value) => _ = LoadPreviewAsync(value);
 
     private async Task ExecuteTimedSearchAsync()
     {
         if (!_ws.Catalogue.IsInitialized) return;
+        var myId = Interlocked.Increment(ref _searchId);
         _searchCts?.Cancel();
         _searchCts?.Dispose();
-        _searchCts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
-        var token = _searchCts.Token;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
+        _searchCts = cts;
+        var token = cts.Token;
 
         var queryLen = (SearchText ?? "").Trim().Length;
         ShortQueryHint = queryLen is > 0 and < 3
@@ -178,14 +191,15 @@ public sealed partial class SearchViewModel : PageViewModelBase
         IsLoading = true;
         using var delayTimer = new Timer(_ => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            if (IsLoading) _ws.Progress.Report(new OperationProgress("search", AppPage.Search, "Searching catalogue…", CancelAction: () => _searchCts?.Cancel()), force: true);
+            if (Volatile.Read(ref _searchId) == myId && IsLoading)
+                _ws.Progress.Report(new OperationProgress("search", AppPage.Search, "Searching catalogue…", CancelAction: () => _searchCts?.Cancel()), force: true);
         }), null, 300, Timeout.Infinite);
         try
         {
             var pageLimit = PerformanceProfile.Parse(_ws.Settings.PerformanceMode).SearchPageSize;
-            var query = CreateSearchQuery(pageLimit);
-            var page = await _ws.Catalogue.Repository.SearchPageAsync(query, null, token);
-            if (token.IsCancellationRequested) return;
+            var nameOnlyQuery = CreateSearchQuery(pageLimit) with { MatchInFolderNames = false };
+            var page = await _ws.Catalogue.Repository.SearchPageAsync(nameOnlyQuery, null, token);
+            if (token.IsCancellationRequested || Volatile.Read(ref _searchId) != myId) return;
 
             _browsedVolume = null;
             _browsePath = "";
@@ -197,21 +211,46 @@ public sealed partial class SearchViewModel : PageViewModelBase
             LoadMoreCommand.NotifyCanExecuteChanged();
             ResultsCountText = Results.Count.ToString("N0");
             SelectedItem = Results.FirstOrDefault();
+
+            // 8.5: When folder-name matching is opted in, run name-only first for instant results, then widen.
+            if (MatchInFolderNames && queryLen >= 3)
+            {
+                var fullQuery = CreateSearchQuery(pageLimit) with { MatchInFolderNames = true };
+                var fullPage = await _ws.Catalogue.Repository.SearchPageAsync(fullQuery, null, token);
+                if (token.IsCancellationRequested || Volatile.Read(ref _searchId) != myId) return;
+
+                Results.Clear();
+                AddResults(fullPage.Items);
+                _searchCursor = fullPage.NextCursor;
+                CanLoadMore = _searchCursor is not null;
+                LoadMoreCommand.NotifyCanExecuteChanged();
+                ResultsCountText = Results.Count.ToString("N0");
+                SelectedItem = Results.FirstOrDefault();
+            }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { _ws.Toasts.Show("Search failed", ex.Message, "warn"); }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _searchId) == myId)
+                _ws.Toasts.Show("Search failed", ex.Message, "warn");
+        }
         finally
         {
-            _ws.Progress.Complete("search");
-            sw.Stop();
-            SearchTimeText = $"{sw.Elapsed.TotalSeconds:F2}";
-            IsLoading = false;
+            // 8.6: Only the newest search may clear IsLoading or complete the progress strip.
+            if (Volatile.Read(ref _searchId) == myId)
+            {
+                _ws.Progress.Complete("search");
+                sw.Stop();
+                SearchTimeText = $"{sw.Elapsed.TotalSeconds:F2}";
+                IsLoading = false;
+            }
         }
     }
 
     private async Task LoadMoreAsync()
     {
         if (!_ws.Catalogue.IsInitialized || IsLoading || !CanLoadMore || _searchCursor is not { } cursor) return;
+        var myId = Interlocked.Increment(ref _searchId);
         var cts = _searchCts ?? CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
         var token = cts.Token;
         IsLoading = true;
@@ -220,6 +259,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
             var pageLimit = PerformanceProfile.Parse(_ws.Settings.PerformanceMode).SearchPageSize;
             var query = CreateSearchQuery(pageLimit);
             var page = await _ws.Catalogue.Repository.SearchPageAsync(query, cursor, token);
+            if (token.IsCancellationRequested || Volatile.Read(ref _searchId) != myId) return;
             AddResults(page.Items);
             _searchCursor = page.NextCursor;
             CanLoadMore = _searchCursor is not null;
@@ -227,7 +267,11 @@ public sealed partial class SearchViewModel : PageViewModelBase
             ResultsCountText = Results.Count.ToString("N0");
         }
         catch (OperationCanceledException) { }
-        finally { IsLoading = false; }
+        finally
+        {
+            if (Volatile.Read(ref _searchId) == myId)
+                IsLoading = false;
+        }
     }
 
     private async Task BrowseRootAsync()
@@ -245,6 +289,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
 
     private async Task LoadBrowseAsync(IndexedVolumeOption target, string path)
     {
+        var myId = Interlocked.Increment(ref _searchId);
         _searchCts?.Cancel();
         _searchCts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
         var token = _searchCts.Token;
@@ -252,6 +297,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
         try
         {
             var items = await _ws.Catalogue.Repository.BrowseAsync(target.Volume.DriveId, target.Volume.VolumeKey, path, token);
+            if (token.IsCancellationRequested || Volatile.Read(ref _searchId) != myId) return;
             _browsedVolume = target;
             _browsePath = path;
             CanBrowseUp = !string.IsNullOrEmpty(path);
@@ -265,7 +311,11 @@ public sealed partial class SearchViewModel : PageViewModelBase
             SelectedItem = Results.FirstOrDefault();
         }
         catch (OperationCanceledException) { }
-        finally { IsLoading = false; }
+        finally
+        {
+            if (Volatile.Read(ref _searchId) == myId)
+                IsLoading = false;
+        }
     }
 
     private void AddResults(IReadOnlyList<CatalogueResult> values)
@@ -313,7 +363,7 @@ public sealed partial class SearchViewModel : PageViewModelBase
             "Name A–Z" => CatalogueSortOrder.NameAsc,
             _ => CatalogueSortOrder.Relevance
         };
-        return new(SearchText.Trim(), kind, SelectedDrive?.Id, limit, minimum, maximum, online, onlineDrives, extensions, modifiedAfter, sort, Interactive: true);
+        return new(SearchText.Trim(), kind, SelectedDrive?.Id, limit, minimum, maximum, online, onlineDrives, extensions, modifiedAfter, sort, Interactive: true, MatchInFolderNames: MatchInFolderNames);
     }
 
     private string? ResolveFullPath(CatalogueResultViewModel item)

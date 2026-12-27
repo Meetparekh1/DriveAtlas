@@ -25,7 +25,8 @@ public sealed record SyncProfileCardVm(
 public sealed partial class SyncViewModel : PageViewModelBase
 {
     private readonly AppWorkspace _ws;
-    private readonly FolderSyncService _syncService = new(new WindowsCopyService());
+    private readonly FolderSyncService _syncService;
+    private CancellationTokenSource? _syncCts;
 
     public override AppPage Page => AppPage.Sync;
     public override string PageTitle => "Sync & Backup";
@@ -69,6 +70,7 @@ public sealed partial class SyncViewModel : PageViewModelBase
     public SyncViewModel(AppWorkspace ws)
     {
         _ws = ws;
+        _syncService = new FolderSyncService(new WindowsCopyService(ws.FeatureFlags, ws.StateStore), ws.SafeDelete, ws.FeatureFlags);
         SetTabCommand = new RelayCommand<string>(t => { if (!string.IsNullOrWhiteSpace(t)) SelectedTab = t; });
         OpenNewJobCommand = new RelayCommand(() =>
         {
@@ -125,10 +127,10 @@ public sealed partial class SyncViewModel : PageViewModelBase
         });
 
         TopBarActions.Add(new("+ New backup job", "IconPlus", OpenNewJobCommand, IsPrimary: true));
-        _ = LoadAllAsync();
+        LoadAllAsync().SafeFireAndForget(context: "SyncLoadAll");
     }
 
-    public override void OnNavigatedTo(string? parameter = null) => _ = LoadAllAsync();
+    public override void OnNavigatedTo(string? parameter = null) => LoadAllAsync().SafeFireAndForget(context: "SyncLoadAll");
 
     private async Task LoadAllAsync()
     {
@@ -199,12 +201,16 @@ public sealed partial class SyncViewModel : PageViewModelBase
             return;
         }
 
+        _syncCts?.Cancel();
+        _syncCts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
+        var token = _syncCts.Token;
+
         IsLoading = true;
-        _ws.Progress.Report(new OperationProgress("sync", AppPage.Sync, $"Syncing {p.Name}…"), force: true);
+        _ws.Progress.Report(new OperationProgress("sync", AppPage.Sync, $"Syncing {p.Name}…", CancelAction: () => _syncCts?.Cancel()), force: true);
         try
         {
             if (!string.IsNullOrWhiteSpace(p.LocalTarget))
-                await ExecuteSingleTargetAsync(p, p.LocalTarget, p.LocalTarget, "Done");
+                await ExecuteSingleTargetAsync(p, p.LocalTarget, p.LocalTarget, "Done", token);
 
             if (!string.IsNullOrWhiteSpace(p.CloudProvider) && !string.IsNullOrWhiteSpace(p.CloudTarget))
             {
@@ -213,7 +219,7 @@ public sealed partial class SyncViewModel : PageViewModelBase
                 if (client is { IsConnected: true, LocalFolder: not null })
                 {
                     var dst = Path.Combine(client.LocalFolder, p.CloudTarget);
-                    await ExecuteSingleTargetAsync(p, dst, client.DisplayName, "Uploaded");
+                    await ExecuteSingleTargetAsync(p, dst, client.DisplayName, "Uploaded", token);
                 }
                 else
                 {
@@ -224,36 +230,117 @@ public sealed partial class SyncViewModel : PageViewModelBase
             await _ws.RecordActivityAsync("sync", $"{p.Name} backed up",
                 string.Join(" + ", new[] { p.LocalTarget, p.CloudProvider }.Where(x => !string.IsNullOrWhiteSpace(x))));
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _ws.Toasts.Show("Sync cancelled", p.Name, "warn");
+        }
         finally
         {
+            _syncCts?.Dispose();
+            _syncCts = null;
             _ws.Progress.Complete("sync");
             IsLoading = false;
             await LoadAllAsync();
         }
     }
 
-    private async Task ExecuteSingleTargetAsync(SyncProfileRecord p, string destination, string destLabel, string successWord)
+    private async Task ExecuteSingleTargetAsync(SyncProfileRecord p, string destination, string destLabel, string successWord, CancellationToken token)
     {
         try
         {
             Directory.CreateDirectory(destination);
-            var plan = await _syncService.BuildPlanAsync(p.SourceFolder, destination, p.DeleteExtra, CancellationToken.None);
+            var plan = await _syncService.BuildPlanAsync(p.SourceFolder, destination, p.DeleteExtra, token);
             var deletes = plan.Items.Where(i => i.Action == SyncActionKind.DeleteExtra).ToList();
+            var confirmDeleteExtra = false;
+            var confirmPermanent = false;
+
             if (deletes.Count > 0)
             {
-                var deleteBytes = deletes.Sum(i => i.Size);
-                var choice = _ws.PromptCallback?.Invoke(
-                    "Confirm delete extra files",
-                    $"Sync to {destLabel} will delete {deletes.Count:N0} extra file(s) ({SizeFormatter.Format(deleteBytes)}) not in source.\nContinue?",
-                    "Cancel", "Continue sync", null) ?? "Cancel";
-                if (choice != "Continue sync") return;
+                string binReason = "Available";
+                var dstHasBin = _ws.SafeDelete is not null
+                    ? _ws.SafeDelete.IsRecycleBinAvailable(destination, out binReason)
+                    : RecycleBinService.SupportsRecycleBin(destination);
+
+                var previewItems = deletes
+                    .Select(d => new SmartDiskHub.Desktop.Controls.DeletePreviewItem(
+                        Path.GetFileName(d.DestinationPath),
+                        d.DestinationPath,
+                        d.Size,
+                        IsFolder: false,
+                        Category: "Extra in destination",
+                        RecycleBinAvailable: dstHasBin,
+                        RecycleBinReason: binReason,
+                        InitialSelected: true))
+                    .ToList();
+
+                var warning = dstHasBin
+                    ? null
+                    : $"Destination '{destLabel}' has no Recycle Bin ({binReason}). Extra files will be permanently deleted and cannot be recovered.";
+
+                var previewRes = _ws.DeletePreviewCallback?.Invoke(new SmartDiskHub.Desktop.Controls.DeletePreviewRequest(
+                    $"Confirm extra file deletion ({destLabel})",
+                    $"Sync to {destLabel} wants to delete {deletes.Count:N0} extra file(s) not present in source.",
+                    previewItems,
+                    AllowItemSelection: false,
+                    RequiresPermanentConfirmation: !dstHasBin,
+                    RecycleBinWarning: warning,
+                    MaxDisplayedItems: 15,
+                    ConfirmLabel: "Continue sync",
+                    PermanentConfirmLabel: "Permanently delete & continue"))
+                    ?? SmartDiskHub.Desktop.Controls.DeletePreviewResult.Cancelled;
+
+                if (!previewRes.Confirmed || (!dstHasBin && !previewRes.PermanentConfirmed))
+                    return;
+
+                confirmDeleteExtra = true;
+                confirmPermanent = previewRes.PermanentConfirmed;
             }
-            var res = await _syncService.ExecutePlanAsync(plan, p.VerifyCopy, null, CancellationToken.None);
-            var tone = res.Failed > 0 ? "error" : "ok";
+
+            var res = await _syncService.ExecutePlanAsync(plan, p.VerifyCopy, null, token, confirmPermanentDelete: confirmPermanent, confirmDeleteExtra: confirmDeleteExtra);
+            var deletedPaths = res.SucceededDeletedPaths ?? [];
+            if (res.RequiresPermanentConfirmation && !confirmPermanent)
+            {
+                var alreadyDeleted = deletedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var remainingDeletes = deletes.Where(d => !alreadyDeleted.Contains(d.DestinationPath)).ToList();
+                var permPreview = _ws.DeletePreviewCallback?.Invoke(new SmartDiskHub.Desktop.Controls.DeletePreviewRequest(
+                    $"Recycle Bin unavailable — Delete permanently on {destLabel}?",
+                    $"One or more extra files on {destLabel} are on a volume without a Recycle Bin. This cannot be undone.",
+                    remainingDeletes.Select(d => new SmartDiskHub.Desktop.Controls.DeletePreviewItem(
+                        Path.GetFileName(d.DestinationPath), d.DestinationPath, d.Size, false, "Extra in destination", false, "Recycle Bin unavailable", true)).ToList(),
+                    AllowItemSelection: false,
+                    RequiresPermanentConfirmation: true,
+                    MaxDisplayedItems: 15,
+                    PermanentConfirmLabel: "Delete permanently"))
+                    ?? SmartDiskHub.Desktop.Controls.DeletePreviewResult.Cancelled;
+
+                if (permPreview.Confirmed && permPreview.PermanentConfirmed && remainingDeletes.Count > 0)
+                {
+                    var deleteOnlyPlan = new SyncPlan(remainingDeletes, 0, 0);
+                    var permRes = await _syncService.ExecutePlanAsync(deleteOnlyPlan, p.VerifyCopy, null, token, confirmPermanentDelete: true, confirmDeleteExtra: true);
+                    deletedPaths = deletedPaths.Concat(permRes.SucceededDeletedPaths ?? []).ToList();
+                    res = new SyncExecutionResult(
+                        res.Copied,
+                        res.Updated,
+                        deletedPaths.Count,
+                        res.Failed + permRes.Failed,
+                        res.BytesCopied,
+                        permRes.Error ?? res.Error,
+                        deletedPaths,
+                        (res.FailedDeleteItems ?? []).Concat(permRes.FailedDeleteItems ?? []).ToList(),
+                        (res.BlockedDeleteItems ?? []).Concat(permRes.BlockedDeleteItems ?? []).ToList(),
+                        permRes.RequiresPermanentConfirmation);
+                }
+            }
+
+            var blockedCount = res.BlockedDeleteItems?.Count ?? 0;
+            var tone = res.Failed > 0 ? "error" : (blockedCount > 0 || res.RequiresPermanentConfirmation ? "warn" : "ok");
             var label = res.Failed > 0 ? $"{res.Failed} failed" : successWord;
             await _ws.StateStore.RecordSyncRunAsync(p.Id, p.Name, destLabel, res.Copied + res.Updated, res.BytesCopied, label, tone);
-            _ws.Toasts.Show($"{p.Name} → {destLabel}", $"{res.Copied + res.Updated:N0} files · {SizeFormatter.Format(res.BytesCopied)}", tone);
+            var deletedNote = deletedPaths.Count > 0 ? $" · {deletedPaths.Count:N0} deleted" : "";
+            var blockedNote = blockedCount > 0 ? $" · {blockedCount:N0} blocked" : "";
+            _ws.Toasts.Show($"{p.Name} → {destLabel}", $"{res.Copied + res.Updated:N0} files · {SizeFormatter.Format(res.BytesCopied)}{deletedNote}{blockedNote}", tone);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             await _ws.StateStore.RecordSyncRunAsync(p.Id, p.Name, destLabel, 0, 0, "Failed", "error");

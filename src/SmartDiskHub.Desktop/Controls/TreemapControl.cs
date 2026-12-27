@@ -97,27 +97,24 @@ public static class AnalyzerCategoryPalette
 
     public static Color GetColor(string category, FrameworkElement? resourceScope = null)
     {
-        switch (category.ToLowerInvariant())
+        Color Resolve(string key, Color fallback)
         {
-            case "video" or "videos" or "media":
-                return Color.FromRgb(0xF3, 0xA9, 0x5B);
-            case "images" or "image" or "photos":
-                return Color.FromRgb(0xF0, 0x70, 0x6A);
-            case "code" or "dev":
-                if (resourceScope?.TryFindResource("AccentColor") is Color ac) return ac;
-                if (System.Windows.Application.Current?.TryFindResource("AccentColor") is Color appAc) return appAc;
-                return Color.FromRgb(0xC8, 0xF5, 0x3C);
-            case "documents" or "docs":
-                return Color.FromRgb(0x8B, 0x97, 0xFF);
-            case "apps" or "apps/programs" or "programs":
-                return Color.FromRgb(0x7E, 0xE2, 0xC4);
-            case "archives" or "archive":
-                return Color.FromRgb(0xE0, 0xB3, 0xFF);
-            case "system":
-                return Color.FromRgb(0x7A, 0x80, 0x8D);
-            default: // Mixed
-                return Color.FromRgb(0x8E, 0x95, 0xA3);
+            if (resourceScope?.TryFindResource(key) is Color c) return c;
+            if (System.Windows.Application.Current?.TryFindResource(key) is Color ac) return ac;
+            return fallback;
         }
+
+        return category.ToLowerInvariant() switch
+        {
+            "video" or "videos" or "media" => Resolve("WarnColor", Color.FromRgb(0xF3, 0xA9, 0x5B)),
+            "images" or "image" or "photos" => Resolve("DangerColor", Color.FromRgb(0xF0, 0x70, 0x6A)),
+            "code" or "dev" => Resolve("AccentColor", Color.FromRgb(0xC8, 0xF5, 0x3C)),
+            "documents" or "docs" => Resolve("SystemAppsColor", Color.FromRgb(0x8B, 0x97, 0xFF)),
+            "apps" or "apps/programs" or "programs" => Resolve("SuccessColor", Color.FromRgb(0x7E, 0xE2, 0xC4)),
+            "archives" or "archive" => Color.FromRgb(0xE0, 0xB3, 0xFF),
+            "system" => Resolve("UncategorizedColor", Color.FromRgb(0x7A, 0x80, 0x8D)),
+            _ => Resolve("UncategorizedColor", Color.FromRgb(0x8E, 0x95, 0xA3))
+        };
     }
 
     public static string GetDisplayLabel(string category) => category switch
@@ -215,6 +212,7 @@ public sealed class TreemapControl : FrameworkElement
         ToolTipService.SetShowDuration(this, 15000);
         BuildContextMenu();
         Loaded += (_, _) => PlayZoomIn();
+        ThemeService.SubscribeWeak(this, static el => el.InvalidateVisual());
     }
 
     private void BuildContextMenu()
@@ -589,26 +587,33 @@ public sealed class TreemapControl : FrameworkElement
 
     private (string Text, Brush Fg, Brush Bg, Brush Bd)? BuildTileChip(TreemapNode node)
     {
+        (Brush Fg, Brush Bg, Brush Bd) ResolveTone(string brushKey, Color fallback)
+        {
+            var fg = TryFindResource(brushKey) as Brush;
+            var col = fg is SolidColorBrush scb ? scb.Color : fallback;
+            return (fg ?? new SolidColorBrush(col), new SolidColorBrush(Alpha(col, 0.16)), new SolidColorBrush(Alpha(col, 0.40)));
+        }
+
         if (Math.Abs(node.WeeklyDeltaBytes) >= 10 * 1024 * 1024)
         {
             var pos = node.WeeklyDeltaBytes > 0;
             var text = $"{(pos ? "+" : "−")}{SizeFormatter.Format(Math.Abs(node.WeeklyDeltaBytes))} this week";
-            var col = pos ? Color.FromRgb(0xF0, 0x70, 0x6A) : Color.FromRgb(0x4D, 0xE0, 0xA5);
-            return (text, new SolidColorBrush(col), new SolidColorBrush(Alpha(col, 0.16)), new SolidColorBrush(Alpha(col, 0.40)));
+            var (fg, bg, bd) = pos
+                ? ResolveTone("DangerBrush", Color.FromRgb(0xF0, 0x70, 0x6A))
+                : ResolveTone("SuccessBrush", Color.FromRgb(0x4D, 0xE0, 0xA5));
+            return (text, fg, bg, bd);
         }
         if (node.DuplicateBytes >= 10 * 1024 * 1024)
         {
-            var col = Color.FromRgb(0xF0, 0x70, 0x6A);
-            return ($"Duplicates {SizeFormatter.Format(node.DuplicateBytes)}",
-                new SolidColorBrush(col), new SolidColorBrush(Alpha(col, 0.16)), new SolidColorBrush(Alpha(col, 0.40)));
+            var (fg, bg, bd) = ResolveTone("DangerBrush", Color.FromRgb(0xF0, 0x70, 0x6A));
+            return ($"Duplicates {SizeFormatter.Format(node.DuplicateBytes)}", fg, bg, bd);
         }
         var ageDays = (DateTimeOffset.UtcNow - node.LastModified).TotalDays;
         if (node.IsFolder && !node.IsSystem && ageDays >= 365)
         {
             var yrs = Math.Max(1, (int)Math.Floor(ageDays / 365));
-            var col = Color.FromRgb(0xF3, 0xA9, 0x5B);
-            return ($"Old: {yrs} yr{(yrs == 1 ? "" : "s")} untouched",
-                new SolidColorBrush(col), new SolidColorBrush(Alpha(col, 0.16)), new SolidColorBrush(Alpha(col, 0.40)));
+            var (fg, bg, bd) = ResolveTone("WarnBrush", Color.FromRgb(0xF3, 0xA9, 0x5B));
+            return ($"Old: {yrs} yr{(yrs == 1 ? "" : "s")} untouched", fg, bg, bd);
         }
         return null;
     }

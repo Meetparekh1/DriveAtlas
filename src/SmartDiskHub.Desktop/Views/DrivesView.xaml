@@ -4,399 +4,413 @@
              xmlns:local="clr-namespace:SmartDiskHub.Desktop"
              xmlns:controls="clr-namespace:SmartDiskHub.Desktop.Controls"
              xmlns:vm="clr-namespace:SmartDiskHub.Desktop.ViewModels"
-             Background="Transparent">
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="Transparent">
-    <StackPanel Margin="0,0,10,24">
-      <!-- Page Header -->
-      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Margin="0,0,0,18">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel>
-            <TextBlock Text="My Drives" Style="{StaticResource PageTitle}"/>
-            <TextBlock Text="{Binding SummaryText}" Style="{StaticResource PageSubtitle}"/>
-            <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-              <Button Style="{StaticResource UnderlineTab}" Command="{Binding SetFilterCommand}" CommandParameter="All"
-                      Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=All}">
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="All"/>
-                  <TextBlock Text="{Binding AllCount}" FontFamily="{StaticResource MonoFont}" FontSize="11"
-                             Foreground="{DynamicResource TextMuteBrush}" Margin="6,0,0,0"/>
-                </StackPanel>
-              </Button>
-              <Button Content="Internal NVMe" Style="{StaticResource UnderlineTab}"
-                      Command="{Binding SetFilterCommand}" CommandParameter="Internal NVMe"
-                      Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter='Internal NVMe'}"/>
-              <Button Content="External USB" Style="{StaticResource UnderlineTab}"
-                      Command="{Binding SetFilterCommand}" CommandParameter="External USB"
-                      Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter='External USB'}"/>
-              <Button Content="Network" Style="{StaticResource UnderlineTab}"
-                      Command="{Binding SetFilterCommand}" CommandParameter="Network"
-                      Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Network}"/>
-              <Button Style="{StaticResource UnderlineTab}" Command="{Binding SetFilterCommand}" CommandParameter="Catalogues"
-                      Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Catalogues}">
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="Catalogues"/>
-                  <TextBlock Text="{Binding CatalogueCount}" FontFamily="{StaticResource MonoFont}" FontSize="11"
-                             Foreground="{DynamicResource TextMuteBrush}" Margin="6,0,0,0"/>
-                </StackPanel>
-              </Button>
-            </StackPanel>
-          </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,14">
-            <StackPanel Margin="0,0,28,0">
-              <TextBlock Text="CAPACITY" Style="{StaticResource CapsLabel}"/>
-              <TextBlock Style="{StaticResource KpiValue}">
-                <Run Text="{Binding KpiCapacityValue, Mode=OneWay}"/><Run Text="{Binding KpiCapacityUnit, Mode=OneWay}" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
-              </TextBlock>
-            </StackPanel>
-            <StackPanel Margin="0,0,28,0">
-              <TextBlock Text="FREE" Style="{StaticResource CapsLabel}"/>
-              <TextBlock Style="{StaticResource KpiValue}">
-                <Run Text="{Binding KpiFreeValue, Mode=OneWay}"/><Run Text="{Binding KpiFreeUnit, Mode=OneWay}" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
-              </TextBlock>
-            </StackPanel>
-            <StackPanel>
-              <TextBlock Text="INDEXED" Style="{StaticResource CapsLabel}"/>
-              <TextBlock Text="{Binding KpiIndexed}" Style="{StaticResource KpiValue}"/>
-            </StackPanel>
-          </StackPanel>
-        </Grid>
-      </Border>
+             Background="Transparent"
+             SizeChanged="OnViewSizeChanged">
+  <Grid Margin="4,4,4,0">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
 
-      <!-- Indexing progress banner (shown only while busy) -->
-      <Border Style="{StaticResource Card}" Margin="0,0,0,14" Padding="16,12"
-              BorderBrush="{DynamicResource AccentBorderBrush}" Background="{DynamicResource AccentSoftBrush}"
-              Visibility="{Binding IsIndexing, Converter={StaticResource BoolToVisibilityConverter}}">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="{Binding IndexProgressText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
-                       Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis"/>
-            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,6,16,0"/>
-          </StackPanel>
-          <Button Grid.Column="1" Content="Cancel" Style="{StaticResource SecondaryButton}" Height="30"
-                  Command="{Binding CancelIndexCommand}"/>
-        </Grid>
-      </Border>
-
-      <!-- Drive selector strip when multiple drives exist -->
-      <ItemsControl ItemsSource="{Binding FilteredDrives}" Margin="0,0,0,12">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate>
-            <Button Style="{StaticResource ChipButton}" Margin="0,0,8,6"
-                    Command="{Binding DataContext.SelectDriveCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    CommandParameter="{Binding}">
-              <TextBlock Text="{Binding Title}" FontSize="12"/>
-            </Button>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-
-      <!-- Main 2-column grid -->
-      <Grid Margin="0,0,0,18">
+    <!-- Row 0: Sticky Page Header (never clipped on scroll) -->
+    <Border Grid.Row="0" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Margin="0,0,6,12">
+      <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="360"/>
+          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-
-        <!-- Primary Drive Card -->
-        <Border Style="{StaticResource Card}" Margin="0,0,16,16">
+        <StackPanel>
+          <TextBlock Text="My Drives" Style="{StaticResource PageTitle}"/>
+          <TextBlock Text="{Binding SummaryText}" Style="{StaticResource PageSubtitle}" TextTrimming="CharacterEllipsis"/>
+          <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
+            <Button Style="{StaticResource UnderlineTab}" Command="{Binding SetFilterCommand}" CommandParameter="All"
+                    Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=All}">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="All"/>
+                <TextBlock Text="{Binding AllCount}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                           Foreground="{DynamicResource TextMuteBrush}" Margin="6,0,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button Content="Internal NVMe" Style="{StaticResource UnderlineTab}"
+                    Command="{Binding SetFilterCommand}" CommandParameter="Internal NVMe"
+                    Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter='Internal NVMe'}"/>
+            <Button Content="External USB" Style="{StaticResource UnderlineTab}"
+                    Command="{Binding SetFilterCommand}" CommandParameter="External USB"
+                    Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter='External USB'}"/>
+            <Button Content="Network" Style="{StaticResource UnderlineTab}"
+                    Command="{Binding SetFilterCommand}" CommandParameter="Network"
+                    Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Network}"/>
+            <Button Style="{StaticResource UnderlineTab}" Command="{Binding SetFilterCommand}" CommandParameter="Catalogues"
+                    Tag="{Binding SelectedFilter, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Catalogues}">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="Catalogues"/>
+                <TextBlock Text="{Binding CatalogueCount}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                           Foreground="{DynamicResource TextMuteBrush}" Margin="6,0,0,0"/>
+              </StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+        <StackPanel x:Name="KpiPanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="12,0,0,10">
+          <StackPanel Margin="0,0,22,0">
+            <TextBlock Text="CAPACITY" Style="{StaticResource CapsLabel}"/>
+            <TextBlock Style="{StaticResource KpiValue}">
+              <Run Text="{Binding KpiCapacityValue, Mode=OneWay}"/><Run Text="{Binding KpiCapacityUnit, Mode=OneWay}" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
+            </TextBlock>
+          </StackPanel>
+          <StackPanel Margin="0,0,22,0">
+            <TextBlock Text="FREE" Style="{StaticResource CapsLabel}"/>
+            <TextBlock Style="{StaticResource KpiValue}">
+              <Run Text="{Binding KpiFreeValue, Mode=OneWay}"/><Run Text="{Binding KpiFreeUnit, Mode=OneWay}" FontSize="12" Foreground="{DynamicResource TextDimBrush}"/>
+            </TextBlock>
+          </StackPanel>
           <StackPanel>
+            <TextBlock Text="INDEXED" Style="{StaticResource CapsLabel}"/>
+            <TextBlock Text="{Binding KpiIndexed}" Style="{StaticResource KpiValue}"/>
+          </StackPanel>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Row 1: Scrollable main content -->
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Padding="0,0,6,24" Background="Transparent">
+      <StackPanel>
+        <!-- Indexing progress banner (shown only while busy) -->
+        <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="14,10"
+                BorderBrush="{DynamicResource AccentBorderBrush}" Background="{DynamicResource AccentSoftBrush}"
+                Visibility="{Binding IsIndexing, Converter={StaticResource BoolToVisibilityConverter}}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="{Binding IndexProgressText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                         Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis"/>
+              <ProgressBar IsIndeterminate="True" Height="4" Margin="0,6,16,0"/>
+            </StackPanel>
+            <Button Grid.Column="1" Content="Cancel" Style="{StaticResource SecondaryButton}" Height="30"
+                    Command="{Binding CancelIndexCommand}"/>
+          </Grid>
+        </Border>
+
+        <!-- Drive selector strip when multiple drives exist -->
+        <ItemsControl ItemsSource="{Binding FilteredDrives}" Margin="0,0,0,10">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Button Style="{StaticResource ChipButton}" Margin="0,0,8,4"
+                      Command="{Binding DataContext.SelectDriveCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}">
+                <TextBlock Text="{Binding Title}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- Responsive main grid (Wide: 2 cols | Medium/Compact: stacked) -->
+        <Grid x:Name="MainCardsGrid" Margin="0,0,0,12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="LeftCol" Width="*"/>
+            <ColumnDefinition x:Name="RightCol" Width="340"/>
+          </Grid.ColumnDefinitions>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+
+          <!-- Primary Drive Card -->
+          <Border x:Name="PrimaryDriveCard" Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,12,12" Padding="18,14">
+            <StackPanel>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="48" Height="48" CornerRadius="10" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Margin="0,0,14,0">
+                  <Grid>
+                    <Path Data="{StaticResource IconDrive}" Stroke="{DynamicResource TextDimBrush}" StrokeThickness="1.6"
+                          Width="22" Height="22" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Ellipse Width="9" Height="9" Fill="{DynamicResource AccentBrush}" Stroke="{DynamicResource SurfaceBrush}"
+                             StrokeThickness="2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,-3,0"/>
+                  </Grid>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                  <TextBlock FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DriveTitle}">
+                    <Run Text="{Binding DriveTitle, Mode=OneWay}"/><Run Text=" "/>
+                    <Run Text="{Binding DriveLetter, Mode=OneWay}" Foreground="{DynamicResource TextMuteBrush}" FontWeight="Normal"/>
+                  </TextBlock>
+                  <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <Border Style="{StaticResource BadgeBorder}" Background="{DynamicResource AccentSoftBrush}"
+                            BorderBrush="{DynamicResource AccentBorderBrush}" Margin="0,0,6,2"
+                            Visibility="{Binding IsPrimary, Converter={StaticResource BoolToVisibilityConverter}}">
+                      <TextBlock Text="PRIMARY" Style="{StaticResource BadgeText}" Foreground="{DynamicResource AccentBrush}"/>
+                    </Border>
+                    <Border Style="{StaticResource BadgeBorder}" Margin="0,0,6,2">
+                      <TextBlock Text="{Binding DriveBusTag}" Style="{StaticResource BadgeText}"/>
+                    </Border>
+                    <Border Style="{StaticResource BadgeBorder}" Margin="0,0,0,2">
+                      <TextBlock Text="{Binding DriveStatusTag}" Style="{StaticResource BadgeText}"/>
+                    </Border>
+                  </WrapPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <TextBlock Style="{StaticResource HeroNumber}" HorizontalAlignment="Right">
+                    <Run Text="{Binding DriveFreeValue, Mode=OneWay}"/><Run Text=" "/><Run Text="{Binding DriveFreeUnit, Mode=OneWay}" FontSize="14" Foreground="{DynamicResource TextDimBrush}"/>
+                  </TextBlock>
+                  <TextBlock Text="{Binding DriveFreeSub}" Style="{StaticResource CaptionText}" HorizontalAlignment="Right" Margin="0,2,0,0"/>
+                </StackPanel>
+              </Grid>
+
+              <!-- Segmented capacity bar -->
+              <controls:SegmentedBar Segments="{Binding CapacitySegments}" ShowFreeHatch="True" BarHeight="12" Margin="0,14,0,10" local:Motion.AnimateBar="True"/>
+
+              <!-- Legend -->
+              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
+                <UniformGrid x:Name="LegendGrid" Columns="5">
+                  <StackPanel Margin="0,8,6,2">
+                    <StackPanel Orientation="Horizontal">
+                      <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource SystemAppsBrush}" Margin="0,0,5,0"/>
+                      <TextBlock Text="System &amp; Apps" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="System &amp; Apps"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding SysBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium" Margin="0,3,0,0"/>
+                  </StackPanel>
+                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="8,8,6,2">
+                    <StackPanel>
+                      <StackPanel Orientation="Horizontal">
+                        <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource UserDataBrush}" Margin="0,0,5,0"/>
+                        <TextBlock Text="User data" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="User data"/>
+                      </StackPanel>
+                      <TextBlock Text="{Binding UserBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="8,8,6,2">
+                    <StackPanel>
+                      <StackPanel Orientation="Horizontal">
+                        <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource DangerBrush}" Margin="0,0,5,0"/>
+                        <TextBlock Text="Duplicates" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="Duplicates"/>
+                      </StackPanel>
+                      <TextBlock Text="{Binding DupBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="8,8,6,2">
+                    <StackPanel>
+                      <StackPanel Orientation="Horizontal">
+                        <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource UncategorizedBrush}" Margin="0,0,5,0"/>
+                        <TextBlock Text="Uncategorized" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="Uncategorized"/>
+                      </StackPanel>
+                      <TextBlock Text="{Binding OtherBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Border>
+                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="8,8,0,2">
+                    <StackPanel>
+                      <StackPanel Orientation="Horizontal">
+                        <Border Width="8" Height="8" CornerRadius="2" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Margin="0,0,5,0"/>
+                        <TextBlock Text="Free" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="Free"/>
+                      </StackPanel>
+                      <TextBlock Text="{Binding FreeBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="13.5" FontWeight="Medium" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Border>
+                </UniformGrid>
+              </Border>
+
+              <!-- 4 Vitals tiles -->
+              <UniformGrid x:Name="VitalsGrid" Columns="4" Margin="0,10,0,0">
+                <Border Style="{StaticResource SubCard}" Margin="0,0,6,6" Padding="10,8">
+                  <StackPanel>
+                    <TextBlock Text="HEALTH" Style="{StaticResource CapsLabel}"/>
+                    <TextBlock Text="{Binding HealthText}" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Medium"
+                               Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SubCard}" Margin="0,0,6,6" Padding="10,8">
+                  <StackPanel>
+                    <TextBlock Text="TEMP" Style="{StaticResource CapsLabel}"/>
+                    <TextBlock Text="{Binding TempText}" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Medium"
+                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SubCard}" Margin="0,0,6,6" Padding="10,8">
+                  <StackPanel>
+                    <TextBlock Text="READ" Style="{StaticResource CapsLabel}"/>
+                    <TextBlock Text="{Binding ReadSpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Medium"
+                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SubCard}" Margin="0,0,0,6" Padding="10,8">
+                  <StackPanel>
+                    <TextBlock Text="WRITE" Style="{StaticResource CapsLabel}"/>
+                    <TextBlock Text="{Binding WriteSpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Medium"
+                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </Border>
+              </UniformGrid>
+            </StackPanel>
+          </Border>
+
+          <!-- What changed this week -->
+          <Border x:Name="WeeklyCard" Grid.Row="1" Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,12,0" Padding="18,12">
+            <StackPanel>
+              <Grid Margin="0,0,0,6">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock Text="What changed this week" Style="{StaticResource CardTitle}"/>
+                  <TextBlock Text="{Binding WeeklyNetText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                             Foreground="{DynamicResource AccentBrush}" Margin="10,2,0,0"/>
+                </StackPanel>
+                <Button Content="Open in Analyzer →" Style="{StaticResource LinkButton}" HorizontalAlignment="Right"
+                        Command="{Binding OpenAnalyzerCommand}"/>
+              </Grid>
+              <TextBlock Text="Snapshot saved today. Folder growth and shrink deltas will appear after the next index."
+                         Style="{StaticResource CaptionText}" Margin="0,4,0,2" TextWrapping="Wrap"
+                         Visibility="{Binding HasWeeklyDeltas, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=invert}"/>
+              <ItemsControl ItemsSource="{Binding WeeklyDeltas}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="{x:Type vm:WeeklyDeltaRow}">
+                    <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,6">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="1.4*"/>
+                          <ColumnDefinition Width="2*"/>
+                          <ColumnDefinition Width="90"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Folder}" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Folder}" Margin="0,0,10,0"/>
+                        <controls:DivergingBar Grid.Column="1" Ratio="{Binding Ratio}" IsPositive="{Binding IsPositive}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2" Text="{Binding DeltaText}" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                   FontWeight="Medium" HorizontalAlignment="Right"
+                                   Foreground="{Binding IsPositive, Converter={StaticResource DeltaToneBrushConverter}}"/>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+
+          <!-- Right column (Wide) / Row 2 (Medium/Compact): Catalogue Index Card -->
+          <Border x:Name="CatalogueCard" Grid.Column="1" Grid.Row="0" Grid.RowSpan="2" Style="{StaticResource Card}" Padding="18,14">
+            <DockPanel LastChildFill="True">
+              <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                <UniformGrid Columns="2" Margin="0,0,0,6">
+                  <Button Content="Update index" Style="{StaticResource PrimaryButton}" Margin="0,0,4,0"
+                          Command="{Binding UpdateIndexCommand}"/>
+                  <Button Content="Browse" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0"
+                          Command="{Binding BrowseDriveCommand}"/>
+                </UniformGrid>
+                <Button Content="Manage drive &amp; exclusions →" Style="{StaticResource LinkButton}"
+                        Command="{Binding OpenExclusionsCommand}" HorizontalAlignment="Center"/>
+              </StackPanel>
+
+              <StackPanel>
+                <Grid>
+                  <TextBlock Text="Catalogue index" Style="{StaticResource CardTitle}"/>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0"/>
+                    <TextBlock Text="{Binding LastIndexedText}" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextDimBrush}"/>
+                  </StackPanel>
+                </Grid>
+                <TextBlock Text="{Binding IndexedFilesText}" FontFamily="{StaticResource MonoFont}" FontSize="32" FontWeight="Medium" Margin="0,8,0,2"/>
+                <TextBlock Text="{Binding IndexedSubText}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
+
+                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,10">
+                  <StackPanel>
+                    <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,7">
+                      <Grid>
+                        <TextBlock Text="Excluded · errors" Foreground="{DynamicResource TextDimBrush}"/>
+                        <TextBlock Text="{Binding ExcludedErrorsText}" FontFamily="{StaticResource MonoFont}" HorizontalAlignment="Right"/>
+                      </Grid>
+                    </Border>
+                    <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,7">
+                      <Grid>
+                        <TextBlock Text="Index health" Foreground="{DynamicResource TextDimBrush}"/>
+                        <TextBlock Text="{Binding IndexHealthText}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Right"/>
+                      </Grid>
+                    </Border>
+                  </StackPanel>
+                </Border>
+
+                <TextBlock Text="By file type" Style="{StaticResource CaptionText}"/>
+                <controls:SegmentedBar Segments="{Binding FileTypeSegments}" ShowFreeHatch="False" BarHeight="7" Margin="0,6,0,8" local:Motion.AnimateBar="True"/>
+                <ItemsControl ItemsSource="{Binding FileTypeRows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type vm:FileTypeStatRow}">
+                      <Grid Margin="0,3">
+                        <StackPanel Orientation="Horizontal">
+                          <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{Binding DotBrush}" Margin="0,0,8,0"/>
+                          <TextBlock Text="{Binding Label}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Count, StringFormat=N0}" FontFamily="{StaticResource MonoFont}" FontSize="12" HorizontalAlignment="Right"/>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+        </Grid>
+
+        <!-- Suggested actions row (kept clearly visible at laptop resolutions) -->
+        <Grid Margin="0,0,0,8">
+          <TextBlock Text="Suggested actions" Style="{StaticResource CardTitle}"/>
+          <TextBlock Text="{Binding SuggestedSummary}" Style="{StaticResource CaptionText}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+        </Grid>
+        <UniformGrid x:Name="SuggestedActionsGrid" Columns="3" local:Motion.StaggerChildren="True">
+          <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,10,8" local:Motion.HoverLift="True">
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <Border Width="52" Height="52" CornerRadius="10" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Margin="0,0,16,0">
-                <Grid>
-                  <Path Data="{StaticResource IconDrive}" Stroke="{DynamicResource TextDimBrush}" StrokeThickness="1.6"
-                        Width="24" Height="24" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                  <Ellipse Width="9" Height="9" Fill="{DynamicResource AccentBrush}" Stroke="{DynamicResource SurfaceBrush}"
-                           StrokeThickness="2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,-3,0"/>
-                </Grid>
+              <Border Width="34" Height="34" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,10,0">
+                <Path Data="{StaticResource IconDuplicates}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform"/>
               </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock FontSize="18" FontWeight="SemiBold">
-                  <Run Text="{Binding DriveTitle, Mode=OneWay}"/><Run Text=" "/>
-                  <Run Text="{Binding DriveLetter, Mode=OneWay}" Foreground="{DynamicResource TextMuteBrush}" FontWeight="Normal"/>
-                </TextBlock>
-                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                  <Border Style="{StaticResource BadgeBorder}" Background="{DynamicResource AccentSoftBrush}"
-                          BorderBrush="{DynamicResource AccentBorderBrush}" Margin="0,0,6,0"
-                          Visibility="{Binding IsPrimary, Converter={StaticResource BoolToVisibilityConverter}}">
-                    <TextBlock Text="PRIMARY" Style="{StaticResource BadgeText}" Foreground="{DynamicResource AccentBrush}"/>
-                  </Border>
-                  <Border Style="{StaticResource BadgeBorder}" Margin="0,0,6,0">
-                    <TextBlock Text="{Binding DriveBusTag}" Style="{StaticResource BadgeText}"/>
-                  </Border>
-                  <Border Style="{StaticResource BadgeBorder}">
-                    <TextBlock Text="{Binding DriveStatusTag}" Style="{StaticResource BadgeText}"/>
-                  </Border>
-                </StackPanel>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                <TextBlock Text="Duplicates" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding DupSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DupSuggestDetail}"/>
               </StackPanel>
-              <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <TextBlock Style="{StaticResource HeroNumber}" HorizontalAlignment="Right">
-                  <Run Text="{Binding DriveFreeValue, Mode=OneWay}"/><Run Text=" "/><Run Text="{Binding DriveFreeUnit, Mode=OneWay}" FontSize="15" Foreground="{DynamicResource TextDimBrush}"/>
-                </TextBlock>
-                <TextBlock Text="{Binding DriveFreeSub}" Style="{StaticResource CaptionText}" HorizontalAlignment="Right" Margin="0,2,0,0"/>
-              </StackPanel>
+              <Button Grid.Column="2" Content="Scan" Height="28" Padding="12,0" FontSize="12" Command="{Binding OpenDuplicatesCommand}"/>
             </Grid>
-
-            <!-- Segmented capacity bar -->
-            <controls:SegmentedBar Segments="{Binding CapacitySegments}" ShowFreeHatch="True" BarHeight="14" Margin="0,20,0,14" local:Motion.AnimateBar="True"/>
-
-            <!-- Legend -->
-            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
-              <UniformGrid Columns="5">
-                <StackPanel Margin="0,12,8,2">
-                  <StackPanel Orientation="Horizontal">
-                    <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource SystemAppsBrush}" Margin="0,0,6,0"/>
-                    <TextBlock Text="System &amp; Apps" Style="{StaticResource CaptionText}"/>
-                  </StackPanel>
-                  <TextBlock Text="{Binding SysBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="14.5" FontWeight="Medium" Margin="0,4,0,0"/>
-                </StackPanel>
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="12,12,8,2">
-                  <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                      <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource UserDataBrush}" Margin="0,0,6,0"/>
-                      <TextBlock Text="User data" Style="{StaticResource CaptionText}"/>
-                    </StackPanel>
-                    <TextBlock Text="{Binding UserBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="14.5" FontWeight="Medium" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </Border>
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="12,12,8,2">
-                  <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                      <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource DangerBrush}" Margin="0,0,6,0"/>
-                      <TextBlock Text="Duplicates" Style="{StaticResource CaptionText}"/>
-                    </StackPanel>
-                    <TextBlock Text="{Binding DupBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="14.5" FontWeight="Medium" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </Border>
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="12,12,8,2">
-                  <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                      <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource UncategorizedBrush}" Margin="0,0,6,0"/>
-                      <TextBlock Text="Uncategorized" Style="{StaticResource CaptionText}"/>
-                    </StackPanel>
-                    <TextBlock Text="{Binding OtherBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="14.5" FontWeight="Medium" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </Border>
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="12,12,0,2">
-                  <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                      <Border Width="8" Height="8" CornerRadius="2" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Margin="0,0,6,0"/>
-                      <TextBlock Text="Free" Style="{StaticResource CaptionText}"/>
-                    </StackPanel>
-                    <TextBlock Text="{Binding FreeBytesText}" FontFamily="{StaticResource MonoFont}" FontSize="14.5" FontWeight="Medium" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </Border>
-              </UniformGrid>
-            </Border>
-
-            <!-- 4 Vitals tiles -->
-            <UniformGrid Columns="4" Margin="0,14,0,0">
-              <Border Style="{StaticResource SubCard}" Margin="0,0,8,0">
-                <StackPanel>
-                  <TextBlock Text="HEALTH" Style="{StaticResource CapsLabel}"/>
-                  <TextBlock Text="{Binding HealthText}" FontFamily="{StaticResource MonoFont}" FontSize="17" FontWeight="Medium"
-                             Foreground="{DynamicResource AccentBrush}" Margin="0,3,0,0"/>
-                </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,10,8" local:Motion.HoverLift="True">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border Width="34" Height="34" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,10,0">
+                <Path Data="{StaticResource IconHealth}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform"/>
               </Border>
-              <Border Style="{StaticResource SubCard}" Margin="0,0,8,0">
-                <StackPanel>
-                  <TextBlock Text="TEMP" Style="{StaticResource CapsLabel}"/>
-                  <TextBlock Text="{Binding TempText}" FontFamily="{StaticResource MonoFont}" FontSize="17" FontWeight="Medium" Margin="0,3,0,0"/>
-                </StackPanel>
-              </Border>
-              <Border Style="{StaticResource SubCard}" Margin="0,0,8,0">
-                <StackPanel>
-                  <TextBlock Text="READ" Style="{StaticResource CapsLabel}"/>
-                  <TextBlock Text="{Binding ReadSpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="17" FontWeight="Medium" Margin="0,3,0,0"/>
-                </StackPanel>
-              </Border>
-              <Border Style="{StaticResource SubCard}">
-                <StackPanel>
-                  <TextBlock Text="WRITE" Style="{StaticResource CapsLabel}"/>
-                  <TextBlock Text="{Binding WriteSpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="17" FontWeight="Medium" Margin="0,3,0,0"/>
-                </StackPanel>
-              </Border>
-            </UniformGrid>
-          </StackPanel>
-        </Border>
-
-        <!-- What changed this week -->
-        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,16,0" Padding="22,16">
-          <StackPanel>
-            <Grid Margin="0,0,0,8">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="What changed this week" Style="{StaticResource CardTitle}"/>
-                <TextBlock Text="{Binding WeeklyNetText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
-                           Foreground="{DynamicResource AccentBrush}" Margin="10,2,0,0"/>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                <TextBlock Text="Health check" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding HealthSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding HealthSuggestDetail}"/>
               </StackPanel>
-              <Button Content="Open in Analyzer →" Style="{StaticResource LinkButton}" HorizontalAlignment="Right"
-                      Command="{Binding OpenAnalyzerCommand}"/>
+              <Button Grid.Column="2" Content="Run" Height="28" Padding="12,0" FontSize="12" Command="{Binding OpenHealthCommand}"/>
             </Grid>
-            <TextBlock Text="Snapshot saved today. Folder growth and shrink deltas will appear after the next index."
-                       Style="{StaticResource CaptionText}" Margin="0,8,0,4"
-                       Visibility="{Binding HasWeeklyDeltas, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=invert}"/>
-            <ItemsControl ItemsSource="{Binding WeeklyDeltas}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate DataType="{x:Type vm:WeeklyDeltaRow}">
-                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,7">
-                    <Grid>
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="1.4*"/>
-                        <ColumnDefinition Width="2*"/>
-                        <ColumnDefinition Width="90"/>
-                      </Grid.ColumnDefinitions>
-                      <TextBlock Text="{Binding Folder}" FontSize="12.5" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
-                      <controls:DivergingBar Grid.Column="1" Ratio="{Binding Ratio}" IsPositive="{Binding IsPositive}" VerticalAlignment="Center"/>
-                      <TextBlock Grid.Column="2" Text="{Binding DeltaText}" FontFamily="{StaticResource MonoFont}" FontSize="12.5"
-                                 FontWeight="Medium" HorizontalAlignment="Right"
-                                 Foreground="{Binding IsPositive, Converter={StaticResource DeltaToneBrushConverter}}"/>
-                    </Grid>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-        </Border>
-
-        <!-- Right column: Catalogue Index Card -->
-        <Border Grid.Column="1" Grid.RowSpan="2" Style="{StaticResource Card}">
-          <DockPanel LastChildFill="True">
-            <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
-              <UniformGrid Columns="2" Margin="0,0,0,8">
-                <Button Content="Update index" Style="{StaticResource PrimaryButton}" Margin="0,0,4,0"
-                        Command="{Binding UpdateIndexCommand}"/>
-                <Button Content="Browse" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0"
-                        Command="{Binding BrowseDriveCommand}"/>
-              </UniformGrid>
-              <Button Content="Manage drive &amp; exclusions →" Style="{StaticResource LinkButton}"
-                      Command="{Binding OpenExclusionsCommand}" HorizontalAlignment="Center"/>
-            </StackPanel>
-
-            <StackPanel>
-              <Grid>
-                <TextBlock Text="Catalogue index" Style="{StaticResource CardTitle}"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0"/>
-                  <TextBlock Text="{Binding LastIndexedText}" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextDimBrush}"/>
-                </StackPanel>
-              </Grid>
-              <TextBlock Text="{Binding IndexedFilesText}" FontFamily="{StaticResource MonoFont}" FontSize="36" FontWeight="Medium" Margin="0,14,0,4"/>
-              <TextBlock Text="{Binding IndexedSubText}" Style="{StaticResource CaptionText}"/>
-
-              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,16,0,16">
-                <StackPanel>
-                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,9">
-                    <Grid>
-                      <TextBlock Text="Excluded · errors" Foreground="{DynamicResource TextDimBrush}"/>
-                      <TextBlock Text="{Binding ExcludedErrorsText}" FontFamily="{StaticResource MonoFont}" HorizontalAlignment="Right"/>
-                    </Grid>
-                  </Border>
-                  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,9">
-                    <Grid>
-                      <TextBlock Text="Index health" Foreground="{DynamicResource TextDimBrush}"/>
-                      <TextBlock Text="{Binding IndexHealthText}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Right"/>
-                    </Grid>
-                  </Border>
-                </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,0,8" local:Motion.HoverLift="True">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border Width="34" Height="34" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,10,0">
+                <Path Data="{StaticResource IconCleaner}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform"/>
               </Border>
-
-              <TextBlock Text="By file type" Style="{StaticResource CaptionText}"/>
-              <controls:SegmentedBar Segments="{Binding FileTypeSegments}" ShowFreeHatch="False" BarHeight="8" Margin="0,10,0,10" local:Motion.AnimateBar="True"/>
-              <ItemsControl ItemsSource="{Binding FileTypeRows}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate DataType="{x:Type vm:FileTypeStatRow}">
-                    <Grid Margin="0,4">
-                      <StackPanel Orientation="Horizontal">
-                        <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{Binding DotBrush}" Margin="0,0,8,0"/>
-                        <TextBlock Text="{Binding Label}" Style="{StaticResource CaptionText}"/>
-                      </StackPanel>
-                      <TextBlock Text="{Binding Count, StringFormat=N0}" FontFamily="{StaticResource MonoFont}" FontSize="12" HorizontalAlignment="Right"/>
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-          </DockPanel>
-        </Border>
-      </Grid>
-
-      <!-- Suggested actions row -->
-      <Grid Margin="0,0,0,10">
-        <TextBlock Text="Suggested actions" Style="{StaticResource CardTitle}"/>
-        <TextBlock Text="{Binding SuggestedSummary}" Style="{StaticResource CaptionText}" HorizontalAlignment="Right"/>
-      </Grid>
-      <UniformGrid Columns="3" local:Motion.StaggerChildren="True">
-        <Border Style="{StaticResource Card}" Padding="16,14" Margin="0,0,12,0" local:Motion.HoverLift="True">
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,12,0">
-              <Path Data="{StaticResource IconDuplicates}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="16" Height="16" Stretch="Uniform"/>
-            </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-              <TextBlock Text="Duplicates" FontWeight="SemiBold"/>
-              <TextBlock Text="{Binding DupSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
-            <Button Grid.Column="2" Content="Scan" Height="30" Padding="12,0" FontSize="12" Command="{Binding OpenDuplicatesCommand}"/>
-          </Grid>
-        </Border>
-        <Border Style="{StaticResource Card}" Padding="16,14" Margin="0,0,12,0">
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,12,0">
-              <Path Data="{StaticResource IconHealth}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="16" Height="16" Stretch="Uniform"/>
-            </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-              <TextBlock Text="Health check" FontWeight="SemiBold"/>
-              <TextBlock Text="{Binding HealthSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
-            <Button Grid.Column="2" Content="Run" Height="30" Padding="12,0" FontSize="12" Command="{Binding OpenHealthCommand}"/>
-          </Grid>
-        </Border>
-        <Border Style="{StaticResource Card}" Padding="16,14">
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" CornerRadius="9" Background="{DynamicResource Surface2Brush}" Margin="0,0,12,0">
-              <Path Data="{StaticResource IconCleaner}" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.6" Width="16" Height="16" Stretch="Uniform"/>
-            </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-              <TextBlock Text="Temp &amp; cache" FontWeight="SemiBold"/>
-              <TextBlock Text="{Binding CleanerSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
-            <Button Grid.Column="2" Content="Clean" Height="30" Padding="12,0" FontSize="12" Command="{Binding OpenCleanerCommand}"/>
-          </Grid>
-        </Border>
-      </UniformGrid>
-    </StackPanel>
-  </ScrollViewer>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                <TextBlock Text="Temp &amp; cache" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding CleanerSuggestDetail}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CleanerSuggestDetail}"/>
+              </StackPanel>
+              <Button Grid.Column="2" Content="Clean" Height="28" Padding="12,0" FontSize="12" Command="{Binding OpenCleanerCommand}"/>
+            </Grid>
+          </Border>
+        </UniformGrid>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
 </UserControl>
