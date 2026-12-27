@@ -523,7 +523,7 @@ public partial class App : System.Windows.Application
             var result = MessageBox.Show(
                 $"Something went wrong, but your data is safe.\n\n{ex.Message}\n\n" +
                 "Click Yes to copy redacted error details, No to open the log folder, or Cancel to continue.",
-                "Smart Disk HUB Beta — Something went wrong",
+                "Smart Disk HUB — Something went wrong",
                 MessageBoxButton.YesNoCancel,
                 MessageBoxImage.Warning);
 

@@ -7,7 +7,7 @@
         xmlns:views="clr-namespace:SmartDiskHub.Desktop.Views"
         xmlns:vm="clr-namespace:SmartDiskHub.Desktop.ViewModels"
         xmlns:stores="clr-namespace:SmartDiskHub.Desktop.Stores"
-        Title="Smart Disk HUB Beta"
+        Title="Smart Disk HUB"
         Width="1440" Height="900" MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" ResizeMode="CanResize"

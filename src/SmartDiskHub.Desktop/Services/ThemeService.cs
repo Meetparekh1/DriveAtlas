@@ -78,6 +78,11 @@ public static class ThemeService
     private static (bool IsLight, bool IsGlass, bool IsHighContrast, bool Transparency, string Accent, bool Initialized) _lastResolved;
 
     /// <summary>
+    /// Returns whether the currently applied theme resolves to light mode.
+    /// </summary>
+    public static bool CurrentIsLight => _lastResolved.Initialized ? _lastResolved.IsLight : ResolveIsLight("Auto");
+
+    /// <summary>
     /// Subscribes a FrameworkElement to ThemeChanged without rooting it in memory.
     /// Pass a static callback (no closure capturing target).
     /// </summary>

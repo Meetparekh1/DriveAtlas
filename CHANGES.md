@@ -1,28 +1,22 @@
-# Smart Disk HUB v4.4-beta — Changes Summary
+# Smart Disk HUB — Changelog
 
-## Part 1: RAM Optimization, SQLite FTS5 & Virtualization
-- Replaced `Host.CreateApplicationBuilder()` with plain `ServiceCollection` and added rolling 5 MB × 3 `AppLogService` with path redaction.
-- Added shared `SqliteBudgetProfile` (`Low` 8 MB, `Balanced` 32 MB, `High` 128 MB) with reserved interactive reader and 50% index-job writer cache borrowing + `PRAGMA shrink_memory`.
-- Implemented SQLite schema v10 (`name_norm`, FTS5 trigram `catalogue_nodes_fts`, materialized folder-scope CTE).
-- Eliminated monolithic `MainViewModel` into focused page ViewModels + `AppWorkspace` + `ShellViewModel` LRU page cache (`1/2/4`), and removed outer `ScrollViewer`s around `DataGrid`s.
-- Verified live Release RAM measurements in `docs/perf/ram.md`.
+## v1.0.0 (2026-12-27)
 
-## Part 2: UI Fixes, Sidebar Rail, Snap Layouts & Contrast
-- Collapsed 64 px icon rail with 3 px accent bar and 300 ms tooltips, Windows 11 Snap Layouts (`HTMAXBUTTON`), `WM_GETMINMAXINFO` work-area maximize, responsive `WrapPanel`s at 960 px, and automated WCAG 4.5:1 `ContrastEnforcementService` (`docs/layout-check/` 176 PNGs).
+### Highlights
+- **Release bump to `1.0.0`**: Updated assembly/file/product version metadata in `Directory.Build.props`, removed `Beta` branding from `MainWindow.xaml`, crash dialog, and `DiagnosticReportService`, and updated tests.
+- **UI & Experience Overhaul**: Added **Glass Light** default wallpaper, refined Settings gear icon and sub-navigation styling (`SubNavButton`), live notifications, multi-column search inputs, `ThemedDialog`, and faster launch ordering.
+- **Phase 0–9 Hardening**:
+  - External `config/feature-flags.json` and fail-closed `config/safety-rules.json`.
+  - Transactional SQLite migrations (`DatabaseMigrationRunner`) with pre-migration backups.
+  - Centralized `ISafeDeleteService` with Recycle Bin probing, `>260`-char staging support, and modal `DeletePreviewDialog`.
+  - Low-write storage tuning (batched atomic delete log, scaled `VACUUM`, debounced atomic settings saves, throttled temperature history).
+  - Optional single-pass verified copy with `temp_file_journal` startup cleanup.
+  - Hardened logging (`5 × 2 MB` + `first-error-session.log`), global exception guard, and non-destructive SQLite recovery.
+  - Five WCAG-checked themes (`Dark`, `Light`, `Glass`, `GlassDark`, `HighContrast`) with runtime High Contrast color population and bounded image caching.
+  - Shared `HealthMonitor`, `RangeObservableCollection<T>`, optional hashing I/O cap, and `PublishReadyToRun` single-file publish settings.
+- **Cleanup**: Removed legacy `releases/SmartDiskHub-v4.4-win-x64.exe` and obsolete local `.local/release-v4.4*` build folders; added `publish/` to `.gitignore`.
 
-## Part 3: Settings → Appearance
-- Background Default/Solid/Image (20 MB / 12000 px / 100 MP header check, WebP probe, EXIF 274 orientation, monitor-aware decode, `%LocalAppData%\SmartDiskHub\backgrounds\` cleanup), Dim 0–80%, Blur 0–40 px, Card Opacity 40–90%, Reset appearance, `FollowWindows`/`On`/`Off` Reduce transparency + `WM_SETTINGCHANGE`.
+For the full engineering breakdown, see [`docs/PHASE_0_TO_9_SUMMARY.md`](docs/PHASE_0_TO_9_SUMMARY.md).
 
-## Part 4: Unified ProgressStrip
-- Added `OperationProgressService`, `ProgressStrip` control, `TaskbarItemInfo`, 63-char Tray tooltip, nav badges, and wired across all tools (`DriveCatalogueService`, `DuplicateScanCoordinator`, `TransferCoordinator`, `SearchViewModel`, `CompareViewModel`, `CleanerViewModel`, `AnalyzerViewModel`, `SyncViewModel`).
-
-## Part 5: Duplicate Finder Modes & Recycle Bin Restore
-- Implemented `Instant`, `Quick` (4K+4K), `Balanced` (16×64K, default), and `Exact` (full SHA-256) modes.
-- Added `WindowsStorageTopology` (`StorageDeviceSeekPenaltyProperty` + `STORAGE_BUS_TYPE != BusTypeUsb`) for safe parallel reader counts.
-- Added SQLite `duplicate_hash_cache` keyed by `(volume_serial, file_id)` on NTFS/ReFS and `(volume_serial, relative_path)` on FAT32/exFAT.
-- Enforced non-negotiable delete safety: only full-SHA-256 verified groups can delete; kept copy is re-hashed once before group delete; each target's size and last-write time are re-checked before Recycle Bin send.
-- Upgraded `RecycleBinService` to COM `IFileOperation` (`FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT`), added `SupportsRecycleBin` volume detection, and exact Shell Recycle Bin restore (`System.Recycle.DeletedFrom`, `System.FileName`, `System.Recycle.DateDeleted` ±5 s UTC, `"undelete"` verb).
-
-## Part 6: Beta Readiness (`0.9.0-beta.1`)
-- Bumped `Directory.Build.props` to `0.9.0-beta.1`, updated window title to `Smart Disk HUB Beta`, wired `AppDomain`/`Dispatcher`/`TaskScheduler` global handlers with crash dialog, `StartupRecoveryService` (`running.lock` + `PRAGMA quick_check` / `integrity_check` + `hub-state.db` backup), `DiagnosticReportService` (redacted desktop `.zip` + GitHub feedback URL), `CheckForUpdates` toggle, and `docs/beta/` (`TEST-MATRIX.md`, `RELEASE-NOTES.md`, `KNOWN-ISSUES.md`).
-- **Not packaged in this environment**: Velopack/MSIX installer bundle and Authenticode code-signing (no EV/OV/Azure Trusted Signing certificate configured in this workspace; binary is self-contained single-file `win-x64` and noted as unsigned in `RELEASE-NOTES.md`).
+## Earlier Milestones
+- **Core Engine & UI (pre-1.0)**: Plain `ServiceCollection` DI, `SqliteBudgetProfile` (`Low` 8 MB / `Balanced` 32 MB / `High` 128 MB), SQLite schema v10 with FTS5 trigram search, collapsible 64 px rail with Snap Layouts, Settings → Appearance, unified `ProgressStrip`, four-mode duplicate finder with COM `IFileOperation` Recycle Bin restore, and crash recovery.

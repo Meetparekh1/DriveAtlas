@@ -22,10 +22,10 @@ public sealed class Part6BetaReadinessTests : IDisposable
     }
 
     [Fact]
-    public void Version_IsBeta090()
+    public void Version_Is100()
     {
         var ver = DiagnosticReportService.GetAppVersion();
-        Assert.StartsWith("0.9.0-beta.1", ver, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("1.0.0", ver, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

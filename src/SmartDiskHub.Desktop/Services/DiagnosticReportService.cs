@@ -18,7 +18,7 @@ public static class DiagnosticReportService
     {
         var attr = typeof(DiagnosticReportService).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>();
-        return attr?.InformationalVersion ?? "0.9.0-beta.1";
+        return attr?.InformationalVersion ?? "1.0.0";
     }
 
     public static string SaveDiagnosticReport(string outputDirectory, string logDirectory, LocalAppSettings settings)
@@ -77,7 +77,7 @@ public static class DiagnosticReportService
 
     public static string BuildGitHubIssueUrl(string whatHappened, string expected, string? optionalEmail)
     {
-        var title = Uri.EscapeDataString($"[Beta Feedback {GetAppVersion()}] Issue report");
+        var title = Uri.EscapeDataString($"[Feedback {GetAppVersion()}] Issue report");
         var bodyText = new StringBuilder();
         bodyText.AppendLine($"**Version:** {GetAppVersion()}");
         bodyText.AppendLine($"**OS:** {Environment.OSVersion}");

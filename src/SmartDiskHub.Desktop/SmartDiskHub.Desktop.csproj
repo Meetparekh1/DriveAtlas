@@ -21,6 +21,8 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0"/>
     <PackageReference Include="H.NotifyIcon.Wpf" Version="2.3.0"/>
     <Resource Include="Assets\SmartDiskHub.ico"/>
+    <Resource Include="Assets\SmartDiskHub.png"/>
+    <Resource Include="Assets\SmartDiskHub-light.png"/>
     <Resource Include="Assets\default-wallpaper.jpg"/>
     <Resource Include="Assets\Fonts\Geist.ttf"/>
     <Resource Include="Assets\Fonts\GeistMono.ttf"/>

@@ -1,6 +1,7 @@
 <Window x:Class="SmartDiskHub.Desktop.Controls.StartupSplashWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:SmartDiskHub.Desktop.Controls"
         Title="Smart Disk HUB"
         Width="380" Height="150"
         WindowStartupLocation="CenterScreen"
@@ -12,7 +13,10 @@
         Foreground="#ECEBE6">
   <Border BorderBrush="#26282D" BorderThickness="1" CornerRadius="10" Padding="24">
     <StackPanel VerticalAlignment="Center">
-      <TextBlock Text="Smart Disk HUB" FontSize="18" FontWeight="SemiBold"/>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <controls:BrandMark Width="28" Height="28" Margin="0,0,10,0"/>
+        <TextBlock Text="Smart Disk HUB" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </StackPanel>
       <TextBlock x:Name="StatusText"
                  Text="Checking catalogue integrity…"
                  FontSize="12.5"

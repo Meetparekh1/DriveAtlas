@@ -1,65 +1,93 @@
-# Smart Disk HUB (DriveAtlas) — v4.4
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src/SmartDiskHub.Desktop/Assets/SmartDiskHub.png">
+    <source media="(prefers-color-scheme: light)" srcset="src/SmartDiskHub.Desktop/Assets/SmartDiskHub-light.png">
+    <img src="src/SmartDiskHub.Desktop/Assets/SmartDiskHub.png" alt="Smart Disk HUB Icon" width="96" height="96">
+  </picture>
+</p>
 
-Windows desktop app built with **C# / .NET 10, WPF / XAML, MVVM, and SQLite**.
-Includes an offline metadata catalogue with FTS5 trigram search, duplicate finder with Recycle Bin restore, drive health monitoring, folder compare/sync, storage cleaner, disk analyzer, copy queue, and customizable appearance themes.
+# Smart Disk HUB (DriveAtlas) — v1.0.0
 
-## Download
+A fast, safety-first Windows desktop app built with **C# / .NET 10, WPF / XAML, MVVM, and SQLite** to help you organize, search, clean, verify, and protect every drive you own — even when external drives are unplugged.
 
-- **v4.4 Windows x64 standalone executable:** [`releases/SmartDiskHub-v4.4-win-x64.exe`](releases/SmartDiskHub-v4.4-win-x64.exe) (67.5 MB, self-contained — **no .NET 10 runtime required**).
-- User catalogue and settings are stored separately in `%LocalAppData%\SmartDiskHub`, so updating never deletes your saved data.
+---
 
-## Easy Update on PC
+## How This App Helps You
 
-Whenever a new version is pushed to GitHub, double-click **`Update_From_GitHub.cmd`** in the project folder. It runs `git pull --ff-only` and then launches **`Start_SmartDiskHub.cmd`**, which automatically rebuilds when source files change and opens the updated app.
+- **Find files on unplugged drives instantly:** Smart Disk HUB builds a lightweight offline catalogue of your internal and external drives. Search by name, type, or path in milliseconds without plugging in old USB sticks or HDDs.
+- **Reclaim wasted space safely:** Detect exact duplicate files across drives using SHA-256 verification and review disk usage with an interactive treemap analyzer — without risking accidental permanent deletion.
+- **Protect your data by default:** Centralized safety rules block system and personal folders (`Documents`, `Desktop`, `OneDrive`, `.ssh`, `.git`, etc.), deletions route through the Windows Recycle Bin when supported, and previews show what will happen before anything is removed.
+- **Monitor drive health & temperatures:** Keep an eye on SMART status and drive temperatures from the dashboard or system tray, with smart idle-drive skipping so sleeping HDDs aren't woken unnecessarily.
+- **Clean junk carefully:** Scan temporary files, caches, and old logs with safe defaults (24-hour minimum age, locked/Office temp file skipping, and optional categories unchecked by default).
+- **Compare, sync & copy reliably:** Diff folders side-by-side, preview sync changes before running, and queue large transfers with optional single-pass verified SHA-256 copying and crash-safe temp-file journaling.
+- **Gentle on RAM & SSDs:** Tuned `Low`, `Balanced`, and `High` performance profiles limit SQLite cache, background scan concurrency, and disk writes.
 
-To clone for the first time:
+---
+
+## Key Features
+
+| Feature | What It Does |
+| :--- | :--- |
+| **Offline Catalogue & FTS5 Search** | Indexes files and folders into SQLite (`schema v10`) with instant FTS5 trigram search, prefix matching, and optional folder-name matching. |
+| **Duplicate Finder** | Four scan modes — **Instant**, **Quick** (4K + 4K), **Balanced** (16×64K, default), and **Exact** (full SHA-256) — with topology-aware parallel reading, persistent hash caching, and safe rules (`Skip System`, `Keep Newest`). |
+| **Safe Delete & Recycle Bin Restore** | Only full-SHA-256 verified duplicate groups can be deleted; kept copies are re-hashed and target size/mtime are re-checked before sending to the Recycle Bin via COM `IFileOperation`, with exact Shell restore support. |
+| **Disk Analyzer** | Visual treemap and breakdown of what is taking up space across your drives. |
+| **Folder Compare & Sync** | Compare two folders side-by-side and sync safely with explicit confirmation before removing extra destination files. |
+| **Storage Cleaner** | Finds reclaimable temporary/cache files with age guards, lock checks, and preview dialogs before removal. |
+| **Drive Health & Activity** | WMI/SMART health monitoring with shared `HealthMonitor`, throttled temperature history logging, and live tray notifications. |
+| **Verified Transfers** | Copy queue with optional streaming SHA-256 + unbuffered readback verification, timestamp preservation, and orphaned temp-file recovery on startup. |
+| **Themes & Appearance** | Five themes (`Dark`, `Light`, `Glass`, `GlassDark`, `HighContrast`) with WCAG 4.5:1 contrast enforcement, customizable wallpapers (including the **Glass Light** default wallpaper), Dim (0–80%), Blur (0–40 px), Card Opacity (40–90%), and `FollowWindows` / `On` / `Off` transparency controls. |
+| **Unified Progress & Tray** | Centralized `ProgressStrip`, Windows taskbar progress bar, tray tooltip, and live navigation badges across all tools. |
+| **Stability & Recovery** | Global exception guard, redacted rolling logs (`5 × 2 MB`), crash-safe diagnostic `.zip` export, startup splash screen, `running.lock` detection, and automatic SQLite backups before recovery or migration. |
+
+---
+
+## What's New in v1.0.0
+
+- **Version 1.0.0 release:** Removed beta branding across the app window, crash dialog, and diagnostics; bumped solution version to `1.0.0`.
+- **Full Phase 0–9 hardening overhaul:**
+  - Config-driven feature flags (`config/feature-flags.json`) and fail-closed path safety rules (`config/safety-rules.json`).
+  - Transactional SQLite migration framework with pre-migration backups (including `-wal`/`-shm` sidecars) and protection against opening newer schemas.
+  - Centralized `ISafeDeleteService` with Recycle Bin probe, `>260`-char staging support, and shared `DeletePreviewDialog`.
+  - Low-write storage tuning: batched atomic deletion logs, scaled `VACUUM` thresholds, debounced atomic settings saves, and throttled temperature history writes.
+  - Optional single-pass verified copy with `temp_file_journal` cleanup on recovery.
+  - Complete UI overhaul: **Glass Light** default wallpaper, refined Settings gear & sub-navigation, clean multi-column search boxes, `ThemedDialog`, live notifications, and faster startup (`OpenMainWindow()` before background init).
+  - Self-contained single-file `win-x64` publish tuning (`ReadyToRun`, single-file compression when self-contained).
+- **Cleaned up repository:** Removed legacy `v4.4` release executable and obsolete local release artifacts.
+
+See [`docs/PHASE_0_TO_9_SUMMARY.md`](docs/PHASE_0_TO_9_SUMMARY.md) for the complete technical changelog.
+
+---
+
+## Safety, Privacy & Data Storage
+
+- **100% local & offline:** Your file catalogue, settings, and hash cache stay on your PC in `%LocalAppData%\SmartDiskHub` — nothing is uploaded anywhere.
+- **Updating keeps your data:** Because user data lives outside the install/app folder, updating never deletes your saved catalogue or settings.
+- **Redacted diagnostics:** Logs and exported diagnostic `.zip` reports automatically redact file paths, usernames, and saved PIN hashes.
+- **Rollback-friendly:** Experimental/hardening behaviors are controlled via `config/feature-flags.json`, kept beside `SmartDiskHub.exe`.
+
+---
+
+## Getting Started & Easy Update
+
+### First-Time Clone
 ```powershell
 git clone https://github.com/Meetparekh1/DriveAtlas.git
 ```
 
-## What's New in v4.4
+### Easy Update on PC
+Double-click **`Update_From_GitHub.cmd`** in the project folder. It runs `git pull --ff-only` and launches **`Start_SmartDiskHub.cmd`**, which automatically rebuilds when source files change and opens the updated app.
 
-### Performance & RAM Optimization
-- Replaced `Host.CreateApplicationBuilder()` with lightweight `ServiceCollection` and rolling `AppLogService` (5 MB × 3 with path redaction).
-- Shared `SqliteBudgetProfile` (`Low` 8 MB, `Balanced` 32 MB, `High` 128 MB) with reserved interactive reader and `PRAGMA shrink_memory`.
-- SQLite **schema v10** with `name_norm`, FTS5 trigram search (`catalogue_nodes_fts`), and materialized folder-scope CTE.
-- Focused page ViewModels with `AppWorkspace` and `ShellViewModel` LRU page cache (`1/2/4`), plus virtualized `DataGrid`s.
-- See [`docs/perf/ram.md`](docs/perf/ram.md) and [`BENCHMARKS.md`](BENCHMARKS.md).
+### Performance Modes
+- **Low** — best for PCs with 8 GB RAM or less (8 MB SQLite cache, 30 min health interval).
+- **Balanced** — default for most PCs (32 MB SQLite cache, 10 min health interval).
+- **High** — faster indexing/queries on high-RAM systems (128 MB SQLite cache, 5 min health interval).
 
-### UI, Sidebar Rail & Appearance
-- Collapsible 64 px icon rail with accent bar and tooltips, Windows 11 Snap Layouts support, work-area maximize handling, and responsive 960 px layouts.
-- Automated WCAG 4.5:1 `ContrastEnforcementService`.
-- **Settings → Appearance**: Default / Solid / Image backgrounds (EXIF orientation, monitor-aware decode, WebP probe), Dim (0–80%), Blur (0–40 px), Card Opacity (40–90%), Reset appearance, and `FollowWindows`/`On`/`Off` Reduce transparency.
-
-### Unified ProgressStrip
-- Centralized `OperationProgressService` with `ProgressStrip`, Windows taskbar progress (`TaskbarItemInfo`), tray tooltip, and nav badges wired across indexing, duplicates, transfers, search, compare, cleaner, analyzer, and sync.
-
-### Duplicate Finder & Safe Recycle Bin Restore
-- Four scan modes: **Instant**, **Quick** (4K + 4K), **Balanced** (16×64K, default), and **Exact** (full SHA-256).
-- Topology-aware parallel readers via `WindowsStorageTopology`.
-- Persistent SQLite `duplicate_hash_cache` keyed by `(volume_serial, file_id)` on NTFS/ReFS and `(volume_serial, relative_path)` on FAT32/exFAT.
-- Safety-first deletion: only full-SHA-256 verified groups can delete; kept copy is re-hashed and target size/mtime are re-checked before moving to Recycle Bin via COM `IFileOperation`.
-- Exact Shell Recycle Bin restore support.
-
-### Stability & Recovery
-- Global exception handlers with crash dialog and diagnostic report zip (`DiagnosticReportService`).
-- `StartupRecoveryService` with `running.lock`, SQLite `quick_check` / `integrity_check`, and automatic backup before recovery.
-- Optional `CheckForUpdates` setting and Windows startup registration.
-
-## Project Structure
-
-- `src/SmartDiskHub.Application` — contracts and duplicate detection logic
-- `src/SmartDiskHub.Domain` — drive models, health, filters, and SQLite budget profile
-- `src/SmartDiskHub.Infrastructure` — SQLite catalogue, scanner, USN journal, WMI/SMART health, copy/sync/cleaner services
-- `src/SmartDiskHub.Desktop` — WPF views, view models, themes, controls, and desktop services
-- `tests/SmartDiskHub.Tests` — unit and integration test suite
-- `tools/` — updater, packaging, installer, and benchmark utilities
-- `docs/` — security, performance, and release notes
-- `releases/` — downloadable Windows `.exe` builds
+---
 
 ## Build from Source
 
-Requirements: Windows, **.NET 10 SDK**.
+**Requirements:** Windows 10/11 (x64) and **.NET 10 SDK**.
 
 ```powershell
 dotnet restore SmartDiskHub.sln
@@ -68,15 +96,35 @@ dotnet test SmartDiskHub.sln -c Release --no-build --no-restore
 dotnet run --project src/SmartDiskHub.Desktop -c Release --no-build
 ```
 
-To build a portable single-file `.exe`:
+To publish a **self-contained** single-file `win-x64` executable (no .NET runtime required for end users):
 ```powershell
-dotnet publish src/SmartDiskHub.Desktop/SmartDiskHub.Desktop.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o releases
+dotnet publish src/SmartDiskHub.Desktop/SmartDiskHub.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/win-x64
 ```
+
+*(Note: Keep the adjacent `config/` folder next to `SmartDiskHub.exe` when distributing.)*
+
+---
+
+## Project Structure
+
+- `src/SmartDiskHub.Domain` — drive models, health, filters, SQLite budget profile, feature flags, and path safety guard
+- `src/SmartDiskHub.Application` — service contracts, safe-delete interfaces, and duplicate detection logic
+- `src/SmartDiskHub.Infrastructure` — SQLite catalogue & migrations, scanner, USN journal, WMI/SMART health, safe delete, copy/sync/cleaner services
+- `src/SmartDiskHub.Desktop` — WPF views, view models, themes, controls, appearance, tray, and recovery services
+- `config/` — external `feature-flags.json` and `safety-rules.json`
+- `tests/SmartDiskHub.Tests` — unit, integration, theme/layout, and verification tests
+- `tools/` — updater, packaging, installer, and benchmark scripts
+- `docs/` — architecture decisions, security notes, performance docs, and phase summaries
+
+---
 
 ## Documentation
 
-- [CHANGES.md](CHANGES.md) — detailed v4.4 change summary
+- [CHANGES.md](CHANGES.md) — v1.0.0 release summary
+- [docs/PHASE_0_TO_9_SUMMARY.md](docs/PHASE_0_TO_9_SUMMARY.md) — full Phase 0–9 engineering changelog
+- [docs/SECURITY.md](docs/SECURITY.md) — security model and notes
+- [docs/perf/ram.md](docs/perf/ram.md) — RAM optimization measurements
+- [docs/perf/modes.md](docs/perf/modes.md) — performance mode details
+- [docs/manual-test-results.md](docs/manual-test-results.md) — hardware/OS test checklist
 - [BENCHMARKS.md](BENCHMARKS.md) — workload and timing benchmarks
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — third-party licenses
-- [docs/SECURITY.md](docs/SECURITY.md) — security notes
-- [docs/beta/KNOWN-ISSUES.md](docs/beta/KNOWN-ISSUES.md) — known issues
