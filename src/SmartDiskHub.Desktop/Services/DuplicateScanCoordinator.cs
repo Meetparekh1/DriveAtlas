@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Messaging;
 using SmartDiskHub.Application;
 using SmartDiskHub.Desktop.Stores;
 using SmartDiskHub.Domain;
+using SmartDiskHub.Domain.Safety;
 using SmartDiskHub.Infrastructure;
 
 namespace SmartDiskHub.Desktop.Services;
@@ -22,9 +23,16 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
     private readonly IMessenger _messenger;
     private readonly AppLogService? _log;
     private readonly OperationProgressService? _progress;
+    private readonly ISafeDeleteService? _safeDelete;
+    private readonly FeatureFlags _featureFlags;
+    private readonly SettingsStore? _settingsStore;
+    private IReadOnlyDictionary<(string DriveId, string VolumeKey), string>? _displayMounts;
     private CancellationTokenSource? _cancellation;
     private bool _pausing;
     private bool _paused;
+
+    public const int PublishBatchSize = 500;
+    public const int PublishBatchIntervalMs = 250;
 
     [ObservableProperty] private bool _duplicateBusy;
     [ObservableProperty] private bool _duplicateHasScanned;
@@ -32,12 +40,14 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
     [ObservableProperty] private string _duplicateProgress = "";
     [ObservableProperty] private string _duplicateCurrentPath = "";
     [ObservableProperty] private bool _duplicateCrossDriveOnly;
+    [ObservableProperty] private bool _skipSystemAndHidden = true;
+    [ObservableProperty] private bool _autoKeepNewest = true;
     [ObservableProperty] private DuplicateSizeOption _duplicateMinimumSize = new("Non-empty files", 1);
     [ObservableProperty] private DuplicateMode _selectedDuplicateMode = DuplicateMode.Balanced;
     [ObservableProperty] private DuplicateGroupViewModel? _selectedDuplicateGroup;
 
     public ObservableCollection<DuplicateDriveOption> DuplicateDrives { get; } = [];
-    public ObservableCollection<DuplicateGroupViewModel> Groups { get; } = [];
+    public RangeObservableCollection<DuplicateGroupViewModel> Groups { get; } = [];
 
     public IReadOnlyList<DuplicateModeOption> DuplicateModes { get; } =
     [
@@ -72,18 +82,33 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
     public IAsyncRelayCommand VerifySelectedGroupCommand { get; }
     public IRelayCommand CancelDuplicateCommand { get; }
 
-    public DuplicateScanCoordinator(DriveCatalogueService catalogue, IMessenger messenger, AppLogService? log = null, OperationProgressService? progress = null)
+    public DuplicateScanCoordinator(
+        DriveCatalogueService catalogue,
+        IMessenger messenger,
+        AppLogService? log = null,
+        OperationProgressService? progress = null,
+        ISafeDeleteService? safeDelete = null,
+        FeatureFlags? featureFlags = null,
+        SettingsStore? settingsStore = null)
     {
         _catalogue = catalogue;
         _messenger = messenger;
         _log = log;
         _progress = progress;
+        _safeDelete = safeDelete;
+        _featureFlags = featureFlags ?? FeatureFlags.Default;
+        _settingsStore = settingsStore;
 
         FindDuplicatesCommand = new AsyncRelayCommand(() => RunScanAsync(false), () => _catalogue.IsInitialized && !DuplicateBusy);
         VerifySelectedGroupCommand = new AsyncRelayCommand(() => RunScanAsync(true), () => _catalogue.IsInitialized && !DuplicateBusy);
         CancelDuplicateCommand = new RelayCommand(PauseScan, () => DuplicateBusy && !_pausing);
 
         _messenger.Register<DuplicateScanCoordinator, DrivesUpdatedMessage>(this, (r, _) => r.RefreshDuplicateDrives());
+        Groups.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(TotalWastedBytes));
+            OnPropertyChanged(nameof(TotalDuplicateFileCount));
+        };
     }
 
     partial void OnSelectedDuplicateModeChanged(DuplicateMode value)
@@ -96,6 +121,8 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
     {
         oldValue?.ReleaseFiles();
         newValue?.EnsureFilesLoaded();
+        if (AutoKeepNewest && newValue is not null && newValue.Files.All(f => !f.Selected))
+            SelectKeepRule(KeepRule.Newest);
         OnPropertyChanged(nameof(HasDuplicateSelection));
     }
 
@@ -162,97 +189,185 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
 
     public async Task<(int Deleted, int Failed, string? Error)> DeleteSelectedDuplicatesAsync(bool permanent, LocalStateStore? stateStore = null)
     {
-        if (SelectedDuplicateGroup is not { } group) return (0, 0, "No duplicate group is selected.");
+        var result = await DeleteSelectedDuplicatesSafeAsync(permanent, stateStore);
+        var error = result.FailedItems.FirstOrDefault()?.Error ?? result.BlockedItems.FirstOrDefault()?.Message;
+        return (result.SucceededPaths.Count, result.FailedItems.Count + result.BlockedItems.Count, error);
+    }
+
+    public async Task<SafeDeleteResult> DeleteSelectedDuplicatesSafeAsync(bool permanent, LocalStateStore? stateStore = null)
+    {
+        if (SelectedDuplicateGroup is not { } group)
+            return new SafeDeleteResult([], [new DeleteFailedItem(string.Empty, "No duplicate group is selected.")], [], false, 0);
         group.EnsureFilesLoaded();
         var targets = group.Files.Where(f => f.Selected).ToArray();
-        if (targets.Length == 0) return (0, 0, "Select at least one duplicate file to delete.");
-        if (targets.Length >= group.Files.Count) return (0, 0, "Keep at least one copy unchecked so you don't delete every copy.");
+        if (targets.Length == 0)
+            return new SafeDeleteResult([], [new DeleteFailedItem(string.Empty, "Select at least one duplicate file to delete.")], [], false, 0);
+        if (targets.Length >= group.Files.Count)
+            return new SafeDeleteResult([], [new DeleteFailedItem(string.Empty, "Keep at least one copy unchecked so you don't delete every copy.")], [], false, 0);
 
         // Non-negotiable delete safety: group MUST be verified by full SHA-256.
         if (!group.Verified || string.IsNullOrWhiteSpace(group.Hash))
-            return (0, targets.Length, "Group must be verified with full SHA-256 before deleting. Click Verify group first.");
+            return new SafeDeleteResult([], targets.Select(t => new DeleteFailedItem(t.Location, "Group must be verified with full SHA-256 before deleting. Click Verify group first.")).ToList(), [], false, 0);
 
         var kept = group.Files.First(f => !f.Selected);
         if (!File.Exists(kept.Location))
-            return (0, targets.Length, $"Kept copy no longer exists: {kept.Location}");
+            return new SafeDeleteResult([], targets.Select(t => new DeleteFailedItem(t.Location, $"Kept copy no longer exists: {kept.Location}")).ToList(), [], false, 0);
         try
         {
             var keptInfo = new FileInfo(kept.Location);
             if (keptInfo.Length != group.Size)
-                return (0, targets.Length, "Kept copy size changed since verification. Aborting group delete.");
+                return new SafeDeleteResult([], targets.Select(t => new DeleteFailedItem(t.Location, "Kept copy size changed since verification. Aborting group delete.")).ToList(), [], false, 0);
             var keptSha = await DuplicateDetectionService.ComputeFullSha256Async(kept.Location);
             if (!string.Equals(keptSha, group.Hash, StringComparison.OrdinalIgnoreCase))
-                return (0, targets.Length, "Kept copy contents changed since verification. Aborting group delete.");
+                return new SafeDeleteResult([], targets.Select(t => new DeleteFailedItem(t.Location, "Kept copy contents changed since verification. Aborting group delete.")).ToList(), [], false, 0);
         }
         catch (Exception ex)
         {
-            return (0, targets.Length, $"Could not re-verify kept copy: {ex.Message}");
+            return new SafeDeleteResult([], targets.Select(t => new DeleteFailedItem(t.Location, $"Could not re-verify kept copy: {ex.Message}")).ToList(), [], false, 0);
         }
 
-        // Map expected LastWriteTimeUtc.Ticks from verified SourceFiles
+        // Map expected LastWriteTimeUtc.Ticks from verified SourceFiles using display mounts matching DuplicateFileRow.Location
         var expectedTicksByPath = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var sf in group.SourceFiles)
         {
-            var p = Path.Combine(sf.MountPoint, sf.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            var mount = _displayMounts is not null && _displayMounts.TryGetValue((sf.DriveId, sf.VolumeKey), out var displayMount)
+                ? displayMount
+                : sf.MountPoint;
+            var p = Path.Combine(mount, sf.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             if (sf.LastWriteUtcTicks > 0) expectedTicksByPath[p] = sf.LastWriteUtcTicks;
         }
 
-        int deleted = 0, failed = 0;
-        string? lastError = null;
-        foreach (var item in targets)
-        {
-            long? intentId = null;
-            try
-            {
-                var info = new FileInfo(item.Location);
-                if (!info.Exists)
-                {
-                    failed++;
-                    lastError = "File not found: " + item.Location;
-                    continue;
-                }
-                if (info.Length != group.Size ||
-                    (expectedTicksByPath.TryGetValue(item.Location, out var expTicks) && info.LastWriteTimeUtc.Ticks != expTicks))
-                {
-                    failed++;
-                    lastError = $"File changed since verification ({item.Name}). Skipped remaining files in this group.";
-                    break;
-                }
+        var succeeded = new List<string>();
+        var failed = new List<DeleteFailedItem>();
+        var blocked = new List<DeleteBlockedItem>();
+        var requiresPerm = false;
+        long reclaimed = 0;
 
+        if (_featureFlags.SafeDeleteService)
+        {
+            if (_safeDelete is null)
+                throw new InvalidOperationException("FeatureFlags.SafeDeleteService is enabled, but no ISafeDeleteService was provided.");
+
+            var verifiedTargets = new List<(DuplicateFileRow Row, long? IntentId)>();
+            foreach (var item in targets)
+            {
+                try
+                {
+                    var info = new FileInfo(item.Location);
+                    if (!info.Exists)
+                    {
+                        failed.Add(new DeleteFailedItem(item.Location, "File not found: " + item.Location));
+                        continue;
+                    }
+                    if (info.Length != group.Size ||
+                        (expectedTicksByPath.TryGetValue(item.Location, out var expTicks) && info.LastWriteTimeUtc.Ticks != expTicks))
+                    {
+                        failed.Add(new DeleteFailedItem(item.Location, $"File changed since verification ({item.Name}). Skipped remaining files in this group."));
+                        break;
+                    }
+
+                    long? intentId = null;
+                    if (stateStore is not null)
+                    {
+                        intentId = await stateStore.BeginDeleteIntentAsync(item.Location, group.Size, info.LastWriteTimeUtc.Ticks, "Duplicates");
+                        await stateStore.MarkDeleteSentAsync(intentId.Value);
+                    }
+                    verifiedTargets.Add((item, intentId));
+                }
+                catch (Exception error)
+                {
+                    failed.Add(new DeleteFailedItem(item.Location, error.Message, error.HResult));
+                }
+            }
+
+            if (verifiedTargets.Count > 0)
+            {
+                var safeRes = await _safeDelete.DeleteAsync(
+                    verifiedTargets.Select(v => v.Row.Location),
+                    DeletionScope.UserConfirmedDuplicates,
+                    new SafeDeleteOptions
+                    {
+                        ConfirmPermanentDelete = permanent,
+                        PreferPermanentDelete = permanent,
+                        SafetyContext = new SafetyCheckContext { UserConfirmedItem = true }
+                    },
+                    CancellationToken.None);
+
+                var succeededSet = safeRes.SucceededPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (stateStore is not null)
                 {
-                    intentId = await stateStore.BeginDeleteIntentAsync(item.Location, group.Size, info.LastWriteTimeUtc.Ticks, "Duplicates");
-                    await stateStore.MarkDeleteSentAsync(intentId.Value);
+                    foreach (var (row, intentId) in verifiedTargets)
+                    {
+                        if (!intentId.HasValue) continue;
+                        if (succeededSet.Contains(row.Location))
+                            await stateStore.MarkDeleteDoneAsync(intentId.Value);
+                        else
+                            await stateStore.AbortDeleteIntentAsync(intentId.Value);
+                    }
                 }
 
-                var (ok, msg) = permanent
-                    ? await RecycleBinService.DeletePermanentlyAsync(item.Location)
-                    : await RecycleBinService.MoveToRecycleBinAsync(item.Location);
-
-                if (ok)
+                succeeded.AddRange(safeRes.SucceededPaths);
+                failed.AddRange(safeRes.FailedItems);
+                blocked.AddRange(safeRes.BlockedItems);
+                requiresPerm = safeRes.RequiresPermanentConfirmation;
+                reclaimed = safeRes.ReclaimedBytes;
+            }
+        }
+        else
+        {
+            foreach (var item in targets)
+            {
+                long? intentId = null;
+                try
                 {
-                    if (stateStore is not null && intentId.HasValue)
-                        await stateStore.MarkDeleteDoneAsync(intentId.Value);
-                    deleted++;
+                    var info = new FileInfo(item.Location);
+                    if (!info.Exists)
+                    {
+                        failed.Add(new DeleteFailedItem(item.Location, "File not found: " + item.Location));
+                        continue;
+                    }
+                    if (info.Length != group.Size ||
+                        (expectedTicksByPath.TryGetValue(item.Location, out var expTicks) && info.LastWriteTimeUtc.Ticks != expTicks))
+                    {
+                        failed.Add(new DeleteFailedItem(item.Location, $"File changed since verification ({item.Name}). Skipped remaining files in this group."));
+                        break;
+                    }
+
+                    if (stateStore is not null)
+                    {
+                        intentId = await stateStore.BeginDeleteIntentAsync(item.Location, group.Size, info.LastWriteTimeUtc.Ticks, "Duplicates");
+                        await stateStore.MarkDeleteSentAsync(intentId.Value);
+                    }
+
+#pragma warning disable CS0618
+                    var (ok, msg) = await DeleteDuplicateItemLegacyAsync(item.Location, permanent);
+#pragma warning restore CS0618
+
+                    if (ok)
+                    {
+                        if (stateStore is not null && intentId.HasValue)
+                            await stateStore.MarkDeleteDoneAsync(intentId.Value);
+                        succeeded.Add(item.Location);
+                        reclaimed += group.Size;
+                    }
+                    else
+                    {
+                        if (stateStore is not null && intentId.HasValue)
+                            await stateStore.AbortDeleteIntentAsync(intentId.Value);
+                        failed.Add(new DeleteFailedItem(item.Location, msg));
+                    }
                 }
-                else
+                catch (Exception error)
                 {
                     if (stateStore is not null && intentId.HasValue)
                         await stateStore.AbortDeleteIntentAsync(intentId.Value);
-                    failed++;
-                    lastError = msg;
+                    failed.Add(new DeleteFailedItem(item.Location, error.Message, error.HResult));
                 }
-            }
-            catch (Exception error)
-            {
-                if (stateStore is not null && intentId.HasValue)
-                    await stateStore.AbortDeleteIntentAsync(intentId.Value);
-                failed++;
-                lastError = error.Message;
             }
         }
 
-        var removed = targets.Where(t => !File.Exists(t.Location)).Select(t => t.Location).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Only remove and report SucceededPaths as deleted.
+        var removed = succeeded.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (removed.Count > 0) group.RemoveDeleted(removed);
 
         if (group.FileCount < 2)
@@ -262,12 +377,18 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
             SelectedDuplicateGroup = Groups.Count == 0 ? null : Groups[Math.Min(idx, Groups.Count - 1)];
         }
 
-        if (deleted > 0)
-            DuplicateStatus = $"{deleted:N0} duplicate file{(deleted == 1 ? "" : "s")} {(permanent ? "permanently deleted" : "moved to Recycle Bin")} ({DriveRowViewModel.Format(group.Size * deleted)} reclaimed).";
+        if (succeeded.Count > 0)
+            DuplicateStatus = $"{succeeded.Count:N0} duplicate file{(succeeded.Count == 1 ? "" : "s")} {(permanent ? "permanently deleted" : "moved to Recycle Bin")} ({DriveRowViewModel.Format(reclaimed)} reclaimed).";
 
         _messenger.Send(new DuplicatesUpdatedMessage());
-        return (deleted, failed, lastError);
+        return new SafeDeleteResult(succeeded, failed, blocked, requiresPerm, reclaimed);
     }
+
+    [Obsolete("Remove after Phase 9 sign-off")]
+    private static Task<(bool Ok, string Message)> DeleteDuplicateItemLegacyAsync(string fullPath, bool permanent) =>
+        permanent
+            ? RecycleBinService.DeletePermanentlyAsync(fullPath)
+            : RecycleBinService.MoveToRecycleBinAsync(fullPath);
 
     private void PauseScan()
     {
@@ -375,11 +496,29 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
             }
 
             using var operation = _catalogue.BeginOperation(verify ? "Verify group" : mode.ToString(), mode == DuplicateMode.Instant ? null : disks);
-            var service = new DuplicateDetectionService(_catalogue.Repository, _catalogue.DatabasePath, operation.Budget);
+            var service = new DuplicateDetectionService(_catalogue.Repository, _catalogue.DatabasePath, operation.Budget, _featureFlags);
             var workers = _catalogue.AllDrives.Where(r => r.Online && r.Saved is not null)
                 .GroupBy(r => r.Saved!.Id.ToString())
                 .ToDictionary(g => g.Key, g => operation.Budget.Readers(ReaderCount(g.First().Disk)));
-            var options = new DuplicateScanOptions(DuplicateMinimumSize.Bytes, DuplicateCrossDriveOnly, mode, workers);
+            var currentSettings = _settingsStore?.Current;
+            var limitHashing = _featureFlags.HashingIoCap && (currentSettings?.LimitHashingReadSpeed ?? false);
+            var maxBpsByDrive = limitHashing
+                ? _catalogue.AllDrives.Where(r => r.Online && r.Saved is not null)
+                    .GroupBy(r => r.Saved!.Id.ToString())
+                    .ToDictionary(
+                        g => g.Key,
+                        g => (g.First().Disk.SolidState
+                            ? Math.Clamp(currentSettings!.HashingMaxReadMiBpsSsd, 1, 10_000)
+                            : Math.Clamp(currentSettings!.HashingMaxReadMiBpsHdd, 1, 10_000)) * 1024 * 1024)
+                : null;
+            var options = new DuplicateScanOptions(
+                DuplicateMinimumSize.Bytes,
+                DuplicateCrossDriveOnly,
+                mode,
+                workers,
+                IncludeSystemAndHidden: !SkipSystemAndHidden,
+                LimitHashingReadSpeed: limitHashing,
+                MaxHashingBytesPerSecondByDrive: maxBpsByDrive);
             var indexed = _catalogue.IndexedVolumes.Select(v => (v.DriveId, v.VolumeKey)).ToHashSet();
             var volumes = _catalogue.AllDrives
                 .Where(row => (row.Online || mode == DuplicateMode.Instant) && row.Saved is not null && selected.Contains(row.Saved.Id))
@@ -397,8 +536,22 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
 
             var live = volumes.ToDictionary(item => item.Key, item => item.Value.VolumeGuid);
             var display = volumes.ToDictionary(item => item.Key, item => item.Value.MountPoint);
+            _displayMounts = display;
             var scanFinished = false;
             var streamedGroups = new HashSet<DuplicateGroup>();
+            var pendingPublish = new List<DuplicateGroupViewModel>(PublishBatchSize);
+            var publishTimer = Stopwatch.StartNew();
+
+            void FlushPendingGroups(bool force = false)
+            {
+                if (pendingPublish.Count == 0) return;
+                if (!force && pendingPublish.Count < PublishBatchSize && publishTimer.ElapsedMilliseconds < PublishBatchIntervalMs)
+                    return;
+                Groups.AddRange(pendingPublish);
+                pendingPublish.Clear();
+                publishTimer.Restart();
+            }
+
             var progress = new Progress<DuplicateScanProgress>(update =>
             {
                 if (scanFinished || !ReferenceEquals(_cancellation, cancellation) || token.IsCancellationRequested) return;
@@ -407,8 +560,11 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
                     stageElapsed.Restart(); smoothedRate = lastSeconds = 0; lastCount = 0;
                 }
                 if (!verify && update.Results is not null)
+                {
                     foreach (var match in update.Results)
-                        if (streamedGroups.Add(match)) Groups.Add(new(match, display));
+                        if (streamedGroups.Add(match)) pendingPublish.Add(new(match, display));
+                    FlushPendingGroups(force: false);
+                }
                 current = update;
                 DuplicateCurrentPath = update.CurrentPath;
                 DuplicateStatus = update.Stage switch
@@ -458,8 +614,11 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
                 scanFinished = true;
                 token.ThrowIfCancellationRequested();
                 foreach (var group in groups)
-                    if (streamedGroups.Add(group)) Groups.Add(new(group, display));
+                    if (streamedGroups.Add(group)) pendingPublish.Add(new(group, display));
+                FlushPendingGroups(force: true);
                 SelectedDuplicateGroup ??= Groups.FirstOrDefault();
+                if (AutoKeepNewest && SelectedDuplicateGroup is not null)
+                    SelectKeepRule(KeepRule.Newest);
             }
 
             DuplicateStatus = groups.Count == 0

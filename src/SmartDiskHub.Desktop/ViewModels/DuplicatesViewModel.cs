@@ -11,6 +11,10 @@ namespace SmartDiskHub.Desktop.ViewModels;
 public sealed partial class DuplicatesViewModel : PageViewModelBase
 {
     private readonly AppWorkspace _ws;
+    private long _runningWastedBytes;
+    private long _runningDupFiles;
+    private int _runningSets;
+    private bool _handlingRangeBatch;
 
     public override AppPage Page => AppPage.Duplicates;
     public override string PageTitle => "Duplicates";
@@ -33,7 +37,7 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
     [ObservableProperty] private bool _needsVerification;
     [ObservableProperty] private string _estimatedScanTime = "Estimated: ~10–30 sec depending on drive size";
 
-    public ObservableCollection<DuplicateGroupViewModel> FilteredGroups { get; } = [];
+    public RangeObservableCollection<DuplicateGroupViewModel> FilteredGroups { get; } = [];
 
     public IRelayCommand<string> SetTabCommand { get; }
     public IRelayCommand<string> SetModeCommand { get; }
@@ -88,6 +92,7 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
         TopBarActions.Add(new("Compare folders", "IconCompare", OpenCompareCommand));
         TopBarActions.Add(new("Rescan", "IconRefresh", RescanCommand, IsPrimary: true));
 
+        _ws.Duplicates.Groups.RangeAdded += OnGroupsRangeAdded;
         _ws.Duplicates.Groups.CollectionChanged += OnGroupsChanged;
         _ws.Messenger.Register<DuplicatesViewModel, DriveScopeChangedMessage>(this, (r, msg) =>
         {
@@ -95,16 +100,20 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
                 d.Selected = msg.DriveId is null || d.Id == msg.DriveId;
         });
         _ws.Messenger.Register<DuplicatesViewModel, DuplicatesUpdatedMessage>(this, (r, _) => r.RebuildGroups());
-        _ws.Duplicates.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is nameof(DuplicateScanCoordinator.SelectedDuplicateGroup) or nameof(DuplicateScanCoordinator.DuplicateBusy))
-                UpdateSelectionTotals();
-            else if (e.PropertyName == nameof(DuplicateScanCoordinator.SelectedDuplicateMode))
-                UpdateModeEstimate();
-        };
+        _ws.Duplicates.PropertyChanged += OnDuplicatesPropertyChanged;
 
         UpdateModeEstimate();
+        _ws.Duplicates.SkipSystemAndHidden = RuleSkipSystem;
+        _ws.Duplicates.AutoKeepNewest = RuleKeepNewest;
         RebuildGroups();
+    }
+
+    private void OnDuplicatesPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(DuplicateScanCoordinator.SelectedDuplicateGroup) or nameof(DuplicateScanCoordinator.DuplicateBusy))
+            UpdateSelectionTotals();
+        else if (e.PropertyName == nameof(DuplicateScanCoordinator.SelectedDuplicateMode))
+            UpdateModeEstimate();
     }
 
     private void UpdateModeEstimate()
@@ -118,13 +127,76 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
         };
     }
 
-    private void OnGroupsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => RebuildGroups();
+    private bool MatchesCurrentFilter(DuplicateGroupViewModel g)
+    {
+        if (RuleOnlyOver100Mb && g.Size < 100L * 1024 * 1024) return false;
+        var ext = System.IO.Path.GetExtension(g.Name).ToLowerInvariant();
+        return SelectedTab switch
+        {
+            "Images" => ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".heic" or ".bmp",
+            "Videos" => ext is ".mp4" or ".mkv" or ".mov" or ".avi" or ".webm",
+            "Documents" => ext is ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".txt",
+            "Large files" => g.Size >= 100L * 1024 * 1024,
+            _ => true
+        };
+    }
+
+    private void ApplyRunningTotalsToUi()
+    {
+        (WastedValue, WastedUnit) = SizeFormatter.Split(_runningWastedBytes);
+        DupFilesCount = _runningDupFiles.ToString("N0");
+        SetsCount = _runningSets.ToString("N0");
+    }
+
+    private void OnGroupsRangeAdded(IReadOnlyList<DuplicateGroupViewModel> added)
+    {
+        _handlingRangeBatch = true;
+        try
+        {
+            var matched = new List<DuplicateGroupViewModel>(added.Count);
+            foreach (var g in added)
+            {
+                _runningWastedBytes += g.ReclaimableBytes;
+                _runningDupFiles += Math.Max(0, g.FileCount - 1);
+                _runningSets++;
+                if (MatchesCurrentFilter(g))
+                    matched.Add(g);
+            }
+            if (matched.Count > 0)
+                FilteredGroups.AddRange(matched);
+            ApplyRunningTotalsToUi();
+        }
+        finally
+        {
+            _handlingRangeBatch = false;
+        }
+    }
+
+    private void OnGroupsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (_handlingRangeBatch) return;
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add && e.NewItems is not null)
+        {
+            var added = e.NewItems.OfType<DuplicateGroupViewModel>().ToList();
+            OnGroupsRangeAdded(added);
+            return;
+        }
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset && _ws.Duplicates.Groups.Count > 0)
+        {
+            // Reset from AddRange is handled by OnGroupsRangeAdded right after this event.
+            return;
+        }
+        RebuildGroups();
+    }
 
     public override void OnNavigatedTo(string? parameter = null) => RebuildGroups();
 
     public override void OnEvictedFromCache()
     {
+        _ws.Duplicates.Groups.RangeAdded -= OnGroupsRangeAdded;
         _ws.Duplicates.Groups.CollectionChanged -= OnGroupsChanged;
+        _ws.Duplicates.PropertyChanged -= OnDuplicatesPropertyChanged;
+        _ws.Messenger.UnregisterAll(this);
         _ws.Duplicates.SelectedDuplicateGroup?.ReleaseFiles();
         FilteredGroups.Clear();
         base.OnEvictedFromCache();
@@ -133,31 +205,47 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
     private void RebuildGroups()
     {
         var all = _ws.Duplicates.Groups;
-        long wasted = all.Sum(g => g.ReclaimableBytes);
-        int files = all.Sum(g => Math.Max(0, g.FileCount - 1));
-        (WastedValue, WastedUnit) = SizeFormatter.Split(wasted);
-        DupFilesCount = files.ToString("N0");
-        SetsCount = all.Count.ToString("N0");
+        _runningWastedBytes = 0;
+        _runningDupFiles = 0;
+        _runningSets = all.Count;
 
-        FilteredGroups.Clear();
+        var matched = new List<DuplicateGroupViewModel>(all.Count);
         foreach (var g in all)
         {
-            if (RuleOnlyOver100Mb && g.Size < 100L * 1024 * 1024) continue;
-            var ext = System.IO.Path.GetExtension(g.Name).ToLowerInvariant();
-            var keep = SelectedTab switch
-            {
-                "Images" => ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".heic" or ".bmp",
-                "Videos" => ext is ".mp4" or ".mkv" or ".mov" or ".avi" or ".webm",
-                "Documents" => ext is ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".txt",
-                "Large files" => g.Size >= 100L * 1024 * 1024,
-                _ => true
-            };
-            if (keep) FilteredGroups.Add(g);
+            _runningWastedBytes += g.ReclaimableBytes;
+            _runningDupFiles += Math.Max(0, g.FileCount - 1);
+            if (MatchesCurrentFilter(g))
+                matched.Add(g);
         }
+        ApplyRunningTotalsToUi();
+
+        FilteredGroups.Clear();
+        if (matched.Count > 0)
+            FilteredGroups.AddRange(matched);
+
+        if (RuleKeepNewest && _ws.Duplicates.SelectedDuplicateGroup is { } active && active.Files.Count > 1 && active.Files.All(f => !f.Selected))
+            _ws.Duplicates.SelectKeepRule(DuplicateScanCoordinator.KeepRule.Newest);
         UpdateSelectionTotals();
     }
 
     partial void OnRuleOnlyOver100MbChanged(bool value) => RebuildGroups();
+
+    partial void OnRuleSkipSystemChanged(bool value)
+    {
+        _ws.Duplicates.SkipSystemAndHidden = value;
+        if (_ws.Duplicates.DuplicateHasScanned && !_ws.Duplicates.DuplicateBusy && _ws.Duplicates.FindDuplicatesCommand.CanExecute(null))
+            _ = _ws.Duplicates.FindDuplicatesCommand.ExecuteAsync(null);
+        else
+            RebuildGroups();
+    }
+
+    partial void OnRuleKeepNewestChanged(bool value)
+    {
+        _ws.Duplicates.AutoKeepNewest = value;
+        if (value && _ws.Duplicates.SelectedDuplicateGroup is not null)
+            _ws.Duplicates.SelectKeepRule(DuplicateScanCoordinator.KeepRule.Newest);
+        UpdateSelectionTotals();
+    }
 
     public void UpdateSelectionTotals()
     {
@@ -195,6 +283,54 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
         var selected = group.Files.Where(f => f.Selected).ToList();
         if (selected.Count == 0) { _ws.Toasts.Show("Nothing selected", "Check extra copies to move to Recycle Bin.", "warn"); return; }
         if (selected.Count >= group.Files.Count) { _ws.Toasts.Show("Keep one copy", "Uncheck at least one file before deleting.", "warn"); return; }
+
+        if (_ws.FeatureFlags.SafeDeleteService)
+        {
+            var confirm = _ws.PromptCallback?.Invoke(
+                "Move duplicates to Recycle Bin?",
+                $"Move {selected.Count:N0} file(s) ({SizeFormatter.Format(group.Size * selected.Count)}) to the Recycle Bin?\nFiles remain recoverable.",
+                "Cancel", "Move to Recycle Bin", null) ?? "Cancel";
+            if (confirm != "Move to Recycle Bin") return;
+
+            var safeRes = await _ws.Duplicates.DeleteSelectedDuplicatesSafeAsync(permanent: false, _ws.StateStore);
+            var succeededCount = safeRes.SucceededPaths.Count;
+            var reclaimed = safeRes.ReclaimedBytes;
+            var permanentUsed = false;
+
+            if (safeRes.RequiresPermanentConfirmation)
+            {
+                var permConfirm = _ws.PromptCallback?.Invoke(
+                    "No Recycle Bin on volume — Delete permanently?",
+                    "One or more selected files are on a drive or network share without a Recycle Bin.\n\n" +
+                    "Permanently delete remaining eligible file(s)? This cannot be undone.",
+                    "Cancel", "Delete permanently", null) ?? "Cancel";
+                if (permConfirm == "Delete permanently")
+                {
+                    permanentUsed = true;
+                    var permRes = await _ws.Duplicates.DeleteSelectedDuplicatesSafeAsync(permanent: true, _ws.StateStore);
+                    succeededCount += permRes.SucceededPaths.Count;
+                    reclaimed += permRes.ReclaimedBytes;
+                    safeRes = new SmartDiskHub.Application.SafeDeleteResult(
+                        safeRes.SucceededPaths.Concat(permRes.SucceededPaths).ToList(),
+                        safeRes.FailedItems.Concat(permRes.FailedItems).ToList(),
+                        safeRes.BlockedItems.Concat(permRes.BlockedItems).ToList(),
+                        permRes.RequiresPermanentConfirmation,
+                        reclaimed);
+                }
+            }
+
+            _ws.Messenger.Send(new DeletedItemsChangedMessage());
+            if (succeededCount > 0)
+                await _ws.RecordActivityAsync("cleaner", "Duplicates cleaned", $"{(permanentUsed ? "Deleted" : "Moved")} {succeededCount:N0} files · {SizeFormatter.Format(reclaimed)}");
+            var firstErr = safeRes.FailedItems.FirstOrDefault()?.Error ?? safeRes.BlockedItems.FirstOrDefault()?.Message;
+            var hasIssues = safeRes.FailedItems.Count > 0 || safeRes.BlockedItems.Count > 0 || safeRes.RequiresPermanentConfirmation;
+            _ws.Toasts.Show(
+                succeededCount == 0 ? "Delete aborted" : (permanentUsed ? "Deleted permanently" : "Moved to Recycle Bin"),
+                succeededCount == 0 ? (firstErr ?? "No duplicate files were deleted.") : $"{succeededCount:N0} duplicate file(s) removed.",
+                hasIssues ? "warn" : "ok");
+            RebuildGroups();
+            return;
+        }
 
         bool anyNoRecycleBin = selected.Any(f => !RecycleBinService.SupportsRecycleBin(f.Location));
         bool permanent = false;

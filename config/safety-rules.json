@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "protectedFolders": [
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "Recovery",
+    "PerfLogs",
+    "$WinREAgent",
+    "$Recycle.Bin",
+    "System Volume Information",
+    "Boot",
+    "EFI",
+    "MSOCache",
+    "WinSxS"
+  ],
+  "systemExtensions": [
+    ".dll",
+    ".exe",
+    ".sys",
+    ".msi",
+    ".cab",
+    ".cat",
+    ".ocx",
+    ".drv",
+    ".evtx",
+    ".etl",
+    ".mui",
+    ".winmd"
+  ],
+  "scanExcludedExtensions": [
+    ".pak"
+  ],
+  "personalFolders": [
+    "Documents",
+    "Desktop",
+    "Pictures",
+    "Videos",
+    "Music",
+    "Downloads",
+    "OneDrive",
+    ".ssh",
+    ".git",
+    ".gnupg"
+  ],
+  "autoCleanerAllowedUserSubpaths": [
+    "%TEMP%",
+    "%LOCALAPPDATA%\\Temp",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Cache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Cache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\Default\\Cache"
+  ],
+  "supportedScopes": [
+    "AutoCleaner",
+    "UserConfirmedDuplicates",
+    "UserConfirmedCompare",
+    "UserConfirmedSync"
+  ],
+  "uncProtectedSharePrefixes": [
+    "admin$",
+    "c$",
+    "d$",
+    "ipc$",
+    "print$"
+  ],
+  "systemSubpathMarkers": [
+    "/AppData/Local/Microsoft/Edge/",
+    "/AppData/Local/Google/Chrome/",
+    "/AppData/Local/Packages/",
+    "/AppData/Local/Temp/"
+  ],
+  "defaultScanExcludedFolders": [
+    ".git",
+    "node_modules",
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "Recovery",
+    "PerfLogs",
+    "$WinREAgent"
+  ],
+  "defaultWindowsSystemExcludedFolders": [
+    "$Recycle.Bin",
+    "System Volume Information"
+  ],
+  "cloudPlaceholderDisplayText": "cloud file, not on this PC"
+}

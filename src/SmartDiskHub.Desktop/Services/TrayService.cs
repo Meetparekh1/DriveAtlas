@@ -8,18 +8,23 @@ namespace SmartDiskHub.Desktop.Services;
 
 /// <summary>
 /// WPF tray icon powered by H.NotifyIcon.Wpf (replaces WinForms NotifyIcon)
-/// plus periodic drive temperature/health sampling into LocalStateStore.
+/// subscribing to the shared <see cref="HealthMonitor"/> for drive health/temperature alerts.
 /// </summary>
 public sealed class TrayService : IDisposable
 {
+    public const int MinTempDeltaCelsius = HealthMonitor.MinTempDeltaCelsius;
+    public static readonly TimeSpan MinTempRecordInterval = HealthMonitor.MinTempRecordInterval;
+
     private TaskbarIcon? _icon;
-    private Timer? _timer;
-    private int _sampling;
+    private HealthMonitor? _monitor;
+    private bool _ownsMonitor;
+    private SettingsStore? _settingsStore;
     private readonly HashSet<string> _alertedDrives = new(StringComparer.OrdinalIgnoreCase);
 
-    public void Initialize(Action onOpen, Action onExit, string settingsPath, LocalStateStore stateStore)
+    public void Initialize(Action onOpen, Action onExit, SettingsStore settingsStore, LocalStateStore stateStore, AppLogService? log = null, HealthMonitor? monitor = null)
     {
         Dispose();
+        _settingsStore = settingsStore;
         try
         {
             _icon = new TaskbarIcon
@@ -38,9 +43,25 @@ public sealed class TrayService : IDisposable
             System.Diagnostics.Trace.TraceWarning("Tray icon initialization skipped: {0}", ex.Message);
         }
 
-        _timer = new Timer(_ => _ = SampleHealthAsync(settingsPath, stateStore), null,
-            TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(5));
+        if (monitor is not null)
+        {
+            _monitor = monitor;
+            _ownsMonitor = false;
+        }
+        else
+        {
+            _monitor = new HealthMonitor();
+            _ownsMonitor = true;
+            _monitor.Start(settingsStore, stateStore, log);
+        }
+        _monitor.ReadingUpdated += OnHealthReadingUpdated;
     }
+
+    public bool ShouldRecordTemperature(string devicePath, int tempC, DateTimeOffset now) =>
+        (_monitor ??= new HealthMonitor()).ShouldRecordTemperature(devicePath, tempC, now);
+
+    public void MarkTemperatureRecorded(string devicePath, int tempC, DateTimeOffset now) =>
+        (_monitor ??= new HealthMonitor()).MarkTemperatureRecorded(devicePath, tempC, now);
 
     public static string FormatTooltip(string? text)
     {
@@ -68,55 +89,39 @@ public sealed class TrayService : IDisposable
         return menu;
     }
 
-    private async Task SampleHealthAsync(string settingsPath, LocalStateStore stateStore)
+    private void OnHealthReadingUpdated(DiskSnapshot disk, DriveHealthReading reading)
     {
-        if (Interlocked.Exchange(ref _sampling, 1) == 1) return;
-        try
-        {
-            var settings = LocalAppSettings.Load(settingsPath);
-            var discovery = new WindowsDriveDiscovery { SkipSleeping = settings.SkipSleeping };
-            var health = new WindowsDriveHealthService();
-            var result = await discovery.DiscoverAsync(CancellationToken.None);
-            foreach (var disk in result.Disks)
-            {
-                var reading = await health.ReadAsync(disk, CancellationToken.None);
-                var temp = reading.Nvme?.TemperatureCelsius;
-                if (temp is int c)
-                    await stateStore.RecordTempAsync(disk.DevicePath, c);
+        var settings = _settingsStore?.Current;
+        if (settings is null || !settings.TrayHealthAlerts || _icon is null) return;
 
-                if (!settings.TrayHealthAlerts || _icon is null) continue;
-                var hot = temp is int tc && tc >= settings.PauseTemperature;
-                var warn = reading.State == DriveHealthState.Warning;
-                if ((hot || warn) && _alertedDrives.Add(disk.DevicePath))
-                {
-                    var detail = hot ? $"Temperature reached {temp} °C (limit {settings.PauseTemperature} °C)." : reading.Detail;
-                    var title = $"Smart Disk HUB · {disk.Model}";
-                    System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
-                    {
-                        try { _icon?.ShowNotification(title, detail); }
-                        catch { }
-                    });
-                }
-                else if (!hot && !warn)
-                {
-                    _alertedDrives.Remove(disk.DevicePath);
-                }
-            }
-        }
-        catch (Exception ex)
+        var temp = reading.Nvme?.TemperatureCelsius;
+        var hot = temp is int tc && tc >= settings.PauseTemperature;
+        var warn = reading.State == DriveHealthState.Warning;
+        if ((hot || warn) && _alertedDrives.Add(disk.DevicePath))
         {
-            System.Diagnostics.Trace.TraceWarning("Health sampling skipped: {0}", ex.Message);
+            var detail = hot ? $"Temperature reached {temp} °C (limit {settings.PauseTemperature} °C)." : reading.Detail;
+            var title = $"Smart Disk HUB · {disk.Model}";
+            System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                try { _icon?.ShowNotification(title, detail); }
+                catch { }
+            });
         }
-        finally
+        else if (!hot && !warn)
         {
-            Interlocked.Exchange(ref _sampling, 0);
+            _alertedDrives.Remove(disk.DevicePath);
         }
     }
 
     public void Dispose()
     {
-        _timer?.Dispose();
-        _timer = null;
+        if (_monitor is not null)
+        {
+            _monitor.ReadingUpdated -= OnHealthReadingUpdated;
+            if (_ownsMonitor) _monitor.Dispose();
+            _monitor = null;
+            _ownsMonitor = false;
+        }
         _icon?.Dispose();
         _icon = null;
     }

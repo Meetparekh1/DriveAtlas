@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.Messaging;
+using SmartDiskHub.Application;
 using SmartDiskHub.Desktop.Stores;
+using SmartDiskHub.Domain;
 
 namespace SmartDiskHub.Desktop.Services;
 
@@ -22,14 +24,18 @@ public sealed class AppWorkspace : IDisposable
     public string SettingsPath { get; }
     public string DatabasePath { get; }
     public bool ManageWindowsStartup { get; }
+    public FeatureFlags FeatureFlags { get; }
+    public ISafeDeleteService? SafeDelete { get; }
 
-    public LocalAppSettings Settings { get; private set; }
+    public SettingsStore SettingsStore { get; }
+    public LocalAppSettings Settings => SettingsStore.Current;
 
     public long LastCleanerReclaimableBytes { get; private set; }
     public string? PendingCleanerTargetFolder { get; set; }
 
     // Host UI callbacks injected by MainWindow for modal dialogs (folder pickers, confirmations, drive manage/associate)
     public Func<string, string, string, string, string?, string>? PromptCallback { get; set; }
+    public Func<SmartDiskHub.Desktop.Controls.DeletePreviewRequest, SmartDiskHub.Desktop.Controls.DeletePreviewResult>? DeletePreviewCallback { get; set; }
     public Action<DriveRowViewModel>? ManageDriveCallback { get; set; }
     public Action<DriveRowViewModel>? AssociateDriveCallback { get; set; }
     public Action<DriveRowViewModel>? IndexDriveCallback { get; set; }
@@ -50,7 +56,10 @@ public sealed class AppWorkspace : IDisposable
         LocalAppSettings settings,
         string settingsPath,
         string databasePath,
-        bool manageWindowsStartup)
+        bool manageWindowsStartup,
+        FeatureFlags? featureFlags = null,
+        ISafeDeleteService? safeDelete = null,
+        SettingsStore? settingsStore = null)
     {
         Catalogue = catalogue;
         Duplicates = duplicates;
@@ -61,11 +70,13 @@ public sealed class AppWorkspace : IDisposable
         Navigation = navigation;
         Messenger = messenger;
         Toasts = toasts;
-        Settings = settings;
+        SettingsStore = settingsStore ?? new SettingsStore(settingsPath, settings);
         SettingsPath = settingsPath;
         DatabasePath = databasePath;
         ManageWindowsStartup = manageWindowsStartup;
-        Catalogue.Policy = settings;
+        FeatureFlags = featureFlags ?? FeatureFlags.Default;
+        SafeDelete = safeDelete;
+        Catalogue.Policy = SettingsStore.Current;
         Progress.ConfigureModeProvider(() => string.Equals(Settings.PerformanceMode, "Low", StringComparison.OrdinalIgnoreCase));
 
         Catalogue.Rows.CollectionChanged += (_, _) => SyncDriveScopeOptions();
@@ -105,15 +116,10 @@ public sealed class AppWorkspace : IDisposable
     {
         try
         {
-            var changeStartup = ManageWindowsStartup && next.StartWithWindows != Settings.StartWithWindows;
+            var previous = Settings;
+            var changeStartup = ManageWindowsStartup && next.StartWithWindows != previous.StartWithWindows;
             if (changeStartup) StartupRegistration.Apply(next.StartWithWindows);
-            try { next.Save(SettingsPath); }
-            catch
-            {
-                if (changeStartup) StartupRegistration.Apply(Settings.StartWithWindows);
-                throw;
-            }
-            Settings = next;
+            SettingsStore.Update(next);
             Catalogue.Policy = next;
             var perf = PerformanceProfile.Parse(next.PerformanceMode);
             Catalogue.SetSqliteBudget(perf.ToSqliteBudget());
@@ -139,5 +145,10 @@ public sealed class AppWorkspace : IDisposable
         catch { }
     }
 
-    public void Dispose() => Catalogue.Dispose();
+    public void Dispose()
+    {
+        Catalogue.Dispose();
+        SettingsStore.Dispose();
+        StateStore.Dispose();
+    }
 }

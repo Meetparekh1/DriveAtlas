@@ -1,9 +1,12 @@
 using System.IO;
 using Microsoft.Data.Sqlite;
+using SmartDiskHub.Application;
+using SmartDiskHub.Infrastructure;
 
 namespace SmartDiskHub.Desktop.Services;
 
 public sealed record DeletedLogEntry(long Id, string FullPath, string Name, string Folder, long Size, DateTimeOffset DeletedAt, string? RecycleBinId, string SourceTool);
+public sealed record DeletionLogEntry(string FullPath, long Size, string SourceTool, string? RecycleBinId = null, DateTimeOffset? DeletedAt = null);
 public sealed record TempSample(DateTimeOffset RecordedAt, int TempCelsius);
 public sealed record HealthBaselineRecord(string DevicePath, DateTimeOffset ObservedAt, int? EnduranceUsed, int? AvailableSpare,
     long? MediaErrors, int? CriticalWarning, long? UnsafeShutdowns, long? PowerOnHours, long? DataWrittenBytes, int? TempCelsius);
@@ -19,32 +22,47 @@ public sealed record SyncRunRecord(long Id, string ProfileId, string JobName, st
 /// folder-delta snapshots, dual-target sync profiles/runs, and activity log.
 /// Keeps Domain, Application, and Infrastructure untouched.
 /// </summary>
-public sealed class LocalStateStore
+public sealed class LocalStateStore : IDisposable, ITempFileJournal
 {
+    private const int CurrentSchemaVersion = 2;
+    public const int DefaultDeletedLogMaxAgeDays = 90;
+    public const int DefaultDeletedLogMaxRows = 10_000;
+    private const string ConnectionPragmas = "PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2048; PRAGMA temp_store=MEMORY;";
+    private readonly string _dbPath;
     private readonly string _connectionString;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _initialized;
+    private bool _disposed;
 
     public LocalStateStore(string catalogueDbPath)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(catalogueDbPath))!;
         Directory.CreateDirectory(dir);
-        var dbPath = Path.Combine(dir, "hub-state.db");
-        _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString();
+        _dbPath = Path.Combine(dir, "hub-state.db");
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = _dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _gate.Dispose();
     }
 
     private async Task<SqliteConnection> OpenStateConnectionAsync()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var conn = new SqliteConnection(_connectionString);
         await conn.OpenAsync();
         await using var pragma = conn.CreateCommand();
-        pragma.CommandText = "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;";
+        pragma.CommandText = ConnectionPragmas;
         await pragma.ExecuteNonQueryAsync();
         return conn;
     }
 
     private async Task EnsureInitAsync()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_initialized) return;
         await _gate.WaitAsync();
         try
@@ -54,7 +72,7 @@ public sealed class LocalStateStore
             await conn.OpenAsync();
             await using (var wal = conn.CreateCommand())
             {
-                wal.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;";
+                wal.CommandText = "PRAGMA journal_mode=WAL; " + ConnectionPragmas;
                 await wal.ExecuteNonQueryAsync();
             }
             await using var cmd = conn.CreateCommand();
@@ -134,6 +152,7 @@ public sealed class LocalStateStore
                 """;
             await cmd.ExecuteNonQueryAsync();
             await EnsureDeletedLogColumnsAsync(conn);
+            DatabaseMigrationRunner.Migrate(conn, _dbPath, [new InitialHubStateMigration(), new TempFileJournalMigration()], CurrentSchemaVersion);
             _initialized = true;
         }
         finally
@@ -232,10 +251,12 @@ public sealed class LocalStateStore
         if (pending.Count == 0) return 0;
 
         int updated = 0;
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
         foreach (var item in pending)
         {
             bool stillOnDisk = fileExists(item.FullPath);
             await using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
             upd.CommandText = stillOnDisk
                 ? "DELETE FROM deleted_log WHERE id=$id;"
                 : "UPDATE deleted_log SET state='done' WHERE id=$id;";
@@ -243,6 +264,7 @@ public sealed class LocalStateStore
             await upd.ExecuteNonQueryAsync();
             updated++;
         }
+        await tx.CommitAsync();
         return updated;
     }
 
@@ -263,6 +285,94 @@ public sealed class LocalStateStore
         cmd.Parameters.AddWithValue("$r", (object?)recycleBinId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$src", sourceTool);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> LogDeletedBatchAsync(IEnumerable<DeletionLogEntry> entries, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var list = entries as ICollection<DeletionLogEntry> ?? entries.ToList();
+        if (list.Count == 0) return 0;
+
+        await EnsureInitAsync();
+        await using var conn = await OpenStateConnectionAsync();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO deleted_log(path, name, folder, size, deleted_at, recycle_bin_id, source_tool, state, modified_ticks)
+            VALUES($p, $n, $f, $s, $t, $r, $src, 'done', 0);
+            """;
+        var pPath = cmd.Parameters.Add("$p", SqliteType.Text);
+        var pName = cmd.Parameters.Add("$n", SqliteType.Text);
+        var pFolder = cmd.Parameters.Add("$f", SqliteType.Text);
+        var pSize = cmd.Parameters.Add("$s", SqliteType.Integer);
+        var pDeletedAt = cmd.Parameters.Add("$t", SqliteType.Text);
+        var pBinId = cmd.Parameters.Add("$r", SqliteType.Text);
+        var pSource = cmd.Parameters.Add("$src", SqliteType.Text);
+        cmd.Prepare();
+
+        var defaultTime = DateTimeOffset.UtcNow;
+        var count = 0;
+        foreach (var entry in list)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(entry.FullPath))
+                throw new ArgumentException("Deletion log entry FullPath cannot be empty.", nameof(entries));
+            pPath.Value = entry.FullPath;
+            pName.Value = Path.GetFileName(entry.FullPath);
+            pFolder.Value = Path.GetDirectoryName(entry.FullPath) ?? "";
+            pSize.Value = entry.Size;
+            pDeletedAt.Value = (entry.DeletedAt ?? defaultTime).ToString("O");
+            pBinId.Value = (object?)entry.RecycleBinId ?? DBNull.Value;
+            pSource.Value = entry.SourceTool ?? "";
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            count++;
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return count;
+    }
+
+    public async Task<int> PruneDeletedLogAsync(
+        int maxAgeDays = DefaultDeletedLogMaxAgeDays,
+        int maxRows = DefaultDeletedLogMaxRows,
+        DateTimeOffset? now = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (maxAgeDays < 0) throw new ArgumentOutOfRangeException(nameof(maxAgeDays));
+        if (maxRows < 0) throw new ArgumentOutOfRangeException(nameof(maxRows));
+
+        await EnsureInitAsync();
+        await using var conn = await OpenStateConnectionAsync();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken);
+        var cutoff = (now ?? DateTimeOffset.UtcNow).AddDays(-maxAgeDays).ToString("O");
+
+        int removed;
+        await using (var byAge = conn.CreateCommand())
+        {
+            byAge.Transaction = tx;
+            byAge.CommandText = "DELETE FROM deleted_log WHERE deleted_at < $cutoff;";
+            byAge.Parameters.AddWithValue("$cutoff", cutoff);
+            removed = await byAge.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var byCount = conn.CreateCommand())
+        {
+            byCount.Transaction = tx;
+            byCount.CommandText = """
+                DELETE FROM deleted_log
+                WHERE id NOT IN (
+                    SELECT id FROM deleted_log
+                    ORDER BY deleted_at DESC, id DESC
+                    LIMIT $maxRows
+                );
+                """;
+            byCount.Parameters.AddWithValue("$maxRows", maxRows);
+            removed += await byCount.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return removed;
     }
 
     public async Task<IReadOnlyList<DeletedLogEntry>> LoadDeletedAsync(int limit = 200)
@@ -338,8 +448,7 @@ public sealed class LocalStateStore
     public async Task<HealthBaselineRecord?> GetOrSaveBaselineAsync(HealthBaselineRecord current)
     {
         await EnsureInitAsync();
-        await using var conn = new SqliteConnection(_connectionString);
-        await conn.OpenAsync();
+        await using var conn = await OpenStateConnectionAsync();
         await using var read = conn.CreateCommand();
         read.CommandText = """
             SELECT device_path, observed_at, endurance_used, available_spare, media_errors,
@@ -383,8 +492,7 @@ public sealed class LocalStateStore
     {
         await EnsureInitAsync();
         var now = DateTimeOffset.UtcNow.ToString("O");
-        await using var conn = new SqliteConnection(_connectionString);
-        await conn.OpenAsync();
+        await using var conn = await OpenStateConnectionAsync();
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
         foreach (var (path, bytes) in folders)
         {
@@ -460,8 +568,7 @@ public sealed class LocalStateStore
     public async Task SaveFolderSnapshotIfStaleAsync(Guid driveId, IEnumerable<(string Path, long Bytes)> folders, TimeSpan minInterval)
     {
         await EnsureInitAsync();
-        await using var conn = new SqliteConnection(_connectionString);
-        await conn.OpenAsync();
+        await using var conn = await OpenStateConnectionAsync();
         await using (var check = conn.CreateCommand())
         {
             check.CommandText = "SELECT MAX(captured_at) FROM folder_snapshots WHERE drive_id=$d;";
@@ -598,7 +705,7 @@ public sealed class LocalStateStore
         var start = new DateTimeOffset(DateTimeOffset.UtcNow.Year, 1, 1, 0, 0, 0, TimeSpan.Zero).ToString("O");
         await using var conn = await OpenStateConnectionAsync();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COALESCE(SUM(size), 0) FROM deleted_log WHERE deleted_at >= $s;";
+        cmd.CommandText = "SELECT COALESCE(SUM(size), 0) FROM deleted_log WHERE state = 'done' AND deleted_at >= $s;";
         cmd.Parameters.AddWithValue("$s", start);
         var res = await cmd.ExecuteScalarAsync();
         return res is long l ? l : Convert.ToInt64(res ?? 0L);
@@ -636,5 +743,157 @@ public sealed class LocalStateStore
         while (await r.ReadAsync())
             dict[r.GetString(0)] = r.GetString(1);
         return dict;
+    }
+
+    public async Task RecordAsync(string tempPath, CancellationToken cancellationToken = default)
+    {
+        await EnsureInitAsync();
+        await using var conn = await OpenStateConnectionAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO temp_file_journal(path, created_at) VALUES($p, $t);";
+        cmd.Parameters.AddWithValue("$p", tempPath);
+        cmd.Parameters.AddWithValue("$t", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task RemoveAsync(string tempPath, CancellationToken cancellationToken = default)
+    {
+        await EnsureInitAsync();
+        await using var conn = await OpenStateConnectionAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM temp_file_journal WHERE path=$p;";
+        cmd.Parameters.AddWithValue("$p", tempPath);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<string>> LoadJournaledTempFilesAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitAsync();
+        var paths = new List<string>();
+        await using var conn = await OpenStateConnectionAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT path FROM temp_file_journal;";
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            paths.Add(reader.GetString(0));
+        return paths;
+    }
+
+    public async Task<int> CleanupJournaledTempFilesAsync(Action<string>? log = null, CancellationToken cancellationToken = default)
+    {
+        var paths = await LoadJournaledTempFilesAsync(cancellationToken);
+        if (paths.Count == 0) return 0;
+
+        int deleted = 0;
+        var stillInUse = new List<string>();
+        foreach (var path in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!File.Exists(path))
+                continue;
+
+            if (IsFileInUse(path))
+            {
+                stillInUse.Add(path);
+                log?.Invoke($"Skipped in-use temp file: {AppLogService.RedactPath(path)}");
+                continue;
+            }
+
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                File.Delete(path);
+                deleted++;
+            }
+            catch (IOException)
+            {
+                stillInUse.Add(path);
+                log?.Invoke($"Could not delete busy temp file: {AppLogService.RedactPath(path)}");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                stillInUse.Add(path);
+                log?.Invoke($"Access denied deleting temp file: {AppLogService.RedactPath(path)}");
+            }
+        }
+
+        await using var conn = await OpenStateConnectionAsync();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken);
+        await using (var clear = conn.CreateCommand())
+        {
+            clear.Transaction = tx;
+            clear.CommandText = "DELETE FROM temp_file_journal;";
+            await clear.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (stillInUse.Count > 0)
+        {
+            await using var reinsert = conn.CreateCommand();
+            reinsert.Transaction = tx;
+            reinsert.CommandText = "INSERT OR REPLACE INTO temp_file_journal(path, created_at) VALUES($p, $t);";
+            var pPath = reinsert.Parameters.Add("$p", SqliteType.Text);
+            var pTime = reinsert.Parameters.Add("$t", SqliteType.Text);
+            var now = DateTimeOffset.UtcNow.ToString("O");
+            foreach (var p in stillInUse)
+            {
+                pPath.Value = p;
+                pTime.Value = now;
+                await reinsert.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return deleted;
+    }
+
+    private static bool IsFileInUse(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return false;
+        }
+        catch (IOException ex)
+        {
+            var win32 = ex.HResult & 0xFFFF;
+            return win32 is 32 or 33; // ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private sealed class InitialHubStateMigration : IDatabaseMigration
+    {
+        public int Version => 1;
+        public string Description => "Initial hub-state.db schema baseline";
+
+        public void Apply(SqliteConnection connection, SqliteTransaction transaction)
+        {
+            // Baseline migration: tables and legacy columns are ensured idempotently in EnsureInitAsync
+            // before Migrate runs. This records version 1 in schema_version inside a transaction.
+        }
+    }
+
+    private sealed class TempFileJournalMigration : IDatabaseMigration
+    {
+        public int Version => 2;
+        public string Description => "Add temp_file_journal table for copy crash cleanup";
+
+        public void Apply(SqliteConnection connection, SqliteTransaction transaction)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS temp_file_journal (
+                    path TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                );
+                """;
+            cmd.ExecuteNonQuery();
+        }
     }
 }

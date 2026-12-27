@@ -1,0 +1,8 @@
+{
+  "SafeDeleteService": false,
+  "ScaledVacuum": false,
+  "BatchedDeleteLog": false,
+  "SinglePassVerifiedCopy": false,
+  "HashingIoCap": false,
+  "StartupRecoveryFirst": false
+}

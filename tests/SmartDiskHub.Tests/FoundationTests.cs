@@ -184,7 +184,7 @@ public sealed class DatabaseTests : IAsyncLifetime
         using(var connection=new SqliteConnection($"Data Source={DbPath};Pooling=False"))
         { connection.Open(); using var command=connection.CreateCommand(); command.CommandText="PRAGMA user_version=99;"; command.ExecuteNonQuery(); }
         _repository=new(DbPath);
-        await Assert.ThrowsAsync<InvalidOperationException>(()=>_repository.InitializeAsync(default));
+        await Assert.ThrowsAsync<DatabaseVersionTooNewException>(()=>_repository.InitializeAsync(default));
         using var check=new SqliteConnection($"Data Source={DbPath};Pooling=False"); check.Open();
         using var query=check.CreateCommand(); query.CommandText="PRAGMA user_version;";
         Assert.Equal(99L,query.ExecuteScalar());
@@ -194,9 +194,14 @@ public sealed class DatabaseTests : IAsyncLifetime
         var record=Saved(); await _repository!.SaveDiskAsync(record,default);
         await _repository.DisposeAsync(); _repository=null;
         using(var connection=new SqliteConnection($"Data Source={DbPath};Pooling=False"))
-        { connection.Open(); using var command=connection.CreateCommand(); command.CommandText="PRAGMA user_version=3;"; command.ExecuteNonQuery(); }
+        {
+            connection.Open();
+            using var command=connection.CreateCommand();
+            command.CommandText="DROP TABLE IF EXISTS schema_version; PRAGMA user_version=3;";
+            command.ExecuteNonQuery();
+        }
         _repository=new(DbPath); await _repository.InitializeAsync(default);
-        var backup=Assert.Single(Directory.GetFiles(Path.Combine(_folder,"backups"),"catalogue-schema-v3-*.db"));
+        var backup=Assert.Single(Directory.GetFiles(Path.Combine(_folder,"backups"),"pre-migration-3-*.db"));
         using var restored=new SqliteConnection($"Data Source={backup};Mode=ReadOnly;Pooling=False"); restored.Open();
         using var query=restored.CreateCommand(); query.CommandText="SELECT COUNT(*) FROM drives;";
         Assert.Equal(1L,query.ExecuteScalar());
@@ -349,7 +354,8 @@ public sealed class DatabaseTests : IAsyncLifetime
         var service=new DuplicateDetectionService(_repository,DbPath);
         async Task<DuplicateGroup> Scan(DuplicateMode mode)=>Assert.Single(await service.ScanAsync(mounts,null,default,
             new(Mode:mode,Workers:new Dictionary<string,int>{{id,4}})));
-        Assert.Equal(5,(await Scan(DuplicateMode.Instant)).Files.Count);
+        // Instant mode never emits unverified same-size files lacking cached fingerprints.
+        Assert.Empty(await service.ScanAsync(mounts,null,default,new(Mode:DuplicateMode.Instant,Workers:new Dictionary<string,int>{{id,4}})));
         using var pause=new CancellationTokenSource();
         var observer=new ScanObserver(p=>
         {
@@ -428,7 +434,8 @@ public sealed class DatabaseTests : IAsyncLifetime
         }
         await _repository.ReplaceVolumeEntriesAsync(indexed,EntriesWithAccents(),default);
         Assert.Equal("Ärger",Assert.Single(await _repository.SearchAsync(new("är"),default)).Entry.Name);
-        Assert.Equal(2,(await _repository.SearchAsync(new("ärg"),default)).Count);
+        Assert.Equal("Ärger",Assert.Single(await _repository.SearchAsync(new("ärg"),default)).Entry.Name);
+        Assert.Equal(2,(await _repository.SearchAsync(new("ärg",MatchInFolderNames:true),default)).Count);
         Assert.Equal("note.txt",Assert.Single(await _repository.SearchAsync(new(@"ÄRGER\note"),default)).Entry.Name);
         Assert.Equal("note.txt",Assert.Single(await _repository.SearchAsync(new("ärger/note"),default)).Entry.Name);
     }

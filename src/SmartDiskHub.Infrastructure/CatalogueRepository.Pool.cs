@@ -75,6 +75,7 @@ public sealed partial class CatalogueRepository
         ArgumentNullException.ThrowIfNull(profile);
         lock (_poolLock)
         {
+            if (Equals(_budget, profile)) return;
             _budget = profile;
             _budgetGeneration++;
             var oldState = _poolState;

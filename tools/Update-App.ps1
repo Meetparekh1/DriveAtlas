@@ -19,8 +19,11 @@ function Get-SourceFiles([string]$Directory) {
         ForEach-Object { Get-SourceFiles $_.FullName }
 }
 function Get-SourceInputs {
-    $inputs = foreach ($directory in @('src','tests','tools')) {
-        Get-SourceFiles (Join-Path $projectRoot $directory)
+    $inputs = foreach ($directory in @('src','config')) {
+        $dirPath = Join-Path $projectRoot $directory
+        if (Test-Path -LiteralPath $dirPath) {
+            Get-SourceFiles $dirPath
+        }
     }
     foreach ($name in @('global.json','Directory.Build.props','NuGet.Config','SmartDiskHub.sln','Start_SmartDiskHub.cmd')) {
         $inputs += Get-Item -LiteralPath (Join-Path $projectRoot $name)
@@ -28,12 +31,16 @@ function Get-SourceInputs {
     return $inputs | Sort-Object FullName
 }
 function Get-SourceFingerprint {
-    $lines = foreach ($inputFile in (Get-SourceInputs)) {
-        $relative = $inputFile.FullName.Substring($projectRoot.Length)
-        $relative + ':' + (Get-FileHash -LiteralPath $inputFile.FullName -Algorithm SHA256).Hash
-    }
     $algorithm = [System.Security.Cryptography.SHA256]::Create()
     try {
+        $lines = foreach ($inputFile in (Get-SourceInputs)) {
+            $relative = $inputFile.FullName.Substring($projectRoot.Length)
+            $stream = [System.IO.File]::OpenRead($inputFile.FullName)
+            try {
+                $hash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','')
+            } finally { $stream.Dispose() }
+            $relative + ':' + $hash
+        }
         $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
         return [BitConverter]::ToString($algorithm.ComputeHash($bytes)).Replace('-','')
     } finally { $algorithm.Dispose() }
@@ -77,6 +84,12 @@ if ($needsUpdate -or $Verify) {
             Copy-Item -LiteralPath $inputFile.FullName -Destination $destination -Force
         }
         if ($Verify) {
+            foreach ($verifyFile in (Get-SourceFiles (Join-Path $projectRoot 'tests'))) {
+                $relative = $verifyFile.FullName.Substring($projectRoot.Length).TrimStart([char[]]@('\','/'))
+                $destination = Join-Path $buildSource $relative
+                New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+                Copy-Item -LiteralPath $verifyFile.FullName -Destination $destination -Force
+            }
             & dotnet test (Join-Path $buildSource 'SmartDiskHub.sln') -c Release --artifacts-path $artifacts --disable-build-servers -p:NuGetAudit=false -m:1 --verbosity minimal
             if ($LASTEXITCODE -ne 0) { throw 'Tests failed. The installed application has not been replaced.' }
         }

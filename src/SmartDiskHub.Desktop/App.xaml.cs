@@ -6,7 +6,10 @@ using Microsoft.Extensions.DependencyInjection;
 using SmartDiskHub.Application;
 using SmartDiskHub.Desktop.Services;
 using SmartDiskHub.Desktop.ViewModels;
+using SmartDiskHub.Domain;
+using SmartDiskHub.Domain.Safety;
 using SmartDiskHub.Infrastructure;
+using SmartDiskHub.Infrastructure.SafeDelete;
 
 namespace SmartDiskHub.Desktop;
 
@@ -16,12 +19,15 @@ public partial class App : System.Windows.Application
     private AppLogService? _log;
     private TrayService? _tray;
     private EventWaitHandle? _openSignal;
+    private Mutex? _instanceMutex;
     private RegisteredWaitHandle? _listener;
-    private string? _logPath;
     private string? _stateDir;
-    private readonly object _logLock = new();
+    private bool _ownsSession;
+    private bool _exitApproved;
+    private bool _shutdownInProgress;
+    private readonly UnhandledExceptionGuard _exceptionGuard = new();
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         var args = e.Args;
@@ -29,22 +35,16 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (_, ua) =>
         {
             if (ua.ExceptionObject is Exception ex)
-            {
-                LogError(ex, "AppDomain");
-                _log?.Error("AppDomain", ex);
-            }
+                HandleException(ex, "AppDomain", showDialogIfAllowed: false, triggerCardIfAllowed: false);
         };
         DispatcherUnhandledException += (_, ua) =>
         {
-            LogError(ua.Exception, "Dispatcher");
-            _log?.Error("Dispatcher", ua.Exception);
             ua.Handled = true;
-            ShowCrashDialog(ua.Exception);
+            HandleException(ua.Exception, "Dispatcher", showDialogIfAllowed: true, triggerCardIfAllowed: true);
         };
         TaskScheduler.UnobservedTaskException += (_, ua) =>
         {
-            LogError(ua.Exception, "TaskScheduler");
-            _log?.Error("TaskScheduler", ua.Exception);
+            HandleException(ua.Exception, "TaskScheduler", showDialogIfAllowed: false, triggerCardIfAllowed: false);
             ua.SetObserved();
         };
 
@@ -53,54 +53,112 @@ public partial class App : System.Windows.Application
         var dbPath = isolated ? Path.Combine(args[dataIndex + 1], "catalogue.db") : CatalogueRepository.DefaultPath;
         var settingsPath = LocalAppSettings.FileForCatalogue(dbPath);
         _stateDir = Path.GetDirectoryName(Path.GetFullPath(dbPath))!;
-        _logPath = Path.Combine(_stateDir, "errors.log");
+        var hubStatePath = Path.Combine(_stateDir, "hub-state.db");
+        var logDir = Path.Combine(_stateDir, "logs");
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        var settings = LocalAppSettings.Load(settingsPath);
+        _log = new AppLogService(logDir);
+
+        var settingsStore = SettingsStore.Load(settingsPath, onSaveError: ex =>
+        {
+            _log?.Error("SettingsSave", ex);
+        });
+        var settings = settingsStore.Current;
         if (!File.Exists(settingsPath) || !settings.HasCompletedFirstRun)
         {
             var recommended = PerformanceProfile.RecommendedForSystem().ToString();
             if (!string.Equals(settings.PerformanceMode, recommended, StringComparison.OrdinalIgnoreCase))
             {
                 settings = settings with { PerformanceMode = recommended };
-                settings.Save(settingsPath);
+                settingsStore.Update(settings, saveImmediately: true);
             }
         }
-        if (!isolated)
-        {
-            try { StartupRegistration.Apply(settings.StartWithWindows); }
-            catch (Exception ex) { LogError(ex, "Startup registration"); }
-        }
-
         var startup = args.Contains("--startup");
         if (startup && !settings.StartWithWindows) { Shutdown(); return; }
 
         var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(dbPath).ToUpperInvariant())));
+        _instanceMutex = new Mutex(true, @"Local\SmartDiskHub.Mutex." + id, out var mutexCreatedNew);
         _openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartDiskHub.Open." + id, out var first);
-        if (!first)
+        if (!mutexCreatedNew || !first)
         {
             if (!startup) _openSignal.Set();
             Shutdown();
             return;
         }
 
-        // Plain lightweight ServiceCollection (no Host.CreateApplicationBuilder watchers or UserSecrets)
-        var logDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dbPath))!, "logs");
-        _log = new AppLogService(logDir);
+        // 6.3 Single-instance safety: only mark _ownsSession after both mutex creation and session marker write succeed
+        var hadUncleanShutdown = StartupRecoveryService.HasUncleanShutdownMarker(_stateDir);
+        if (StartupRecoveryService.MarkSessionStarted(_stateDir))
+            _ownsSession = true;
+
+        var featureFlags = FeatureFlags.Load(logWarning: msg => _log.Warn("FeatureFlags", msg));
+        var safetyGuard = PathSafetyGuard.LoadFromFile(logWarning: msg => _log.Warn("Safety", msg));
+        SystemFileFilter.Configure(safetyGuard);
+        var safeDeleteService = new WindowsSafeDeleteService(safetyGuard);
+
+        // 6.1 Startup order: behind StartupRecoveryFirst, run integrity checks BEFORE opening repository or LocalStateStore
+        StartupRecoveryReport? preOpenReport = null;
+        var deferredToasts = new List<(string Title, string Detail, string Tone)>();
+        Controls.StartupSplashWindow? splash = null;
+        if (featureFlags.StartupRecoveryFirst)
+        {
+            if (!startup)
+            {
+                splash = new Controls.StartupSplashWindow();
+                splash.SetStatus(hadUncleanShutdown ? "Checking catalogue after unclean shutdown…" : "Checking catalogue integrity…");
+                splash.Show();
+            }
+
+            try
+            {
+                preOpenReport = await StartupRecoveryService.RunPreOpenChecksAsync(
+                    dbPath,
+                    hubStatePath,
+                    _stateDir,
+                    _log,
+                    hadUncleanShutdown,
+                    onToastError: (title, detail) => deferredToasts.Add((title, detail, "error")));
+            }
+            catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                _log.Error("StartupRecovery", ex);
+                deferredToasts.Add(("Startup check failed", ex.Message, "error"));
+            }
+            finally
+            {
+                splash?.Close();
+            }
+        }
         var services = new ServiceCollection();
         services.AddSingleton(_log);
+        services.AddSingleton(settingsStore);
+        services.AddSingleton(featureFlags);
+        services.AddSingleton<IPathSafetyGuard>(safetyGuard);
+        services.AddSingleton<ISafeDeleteService>(safeDeleteService);
         services.AddSingleton<IMessenger>(WeakReferenceMessenger.Default);
         services.AddSingleton<INavigationService, NavigationService>();
         services.AddSingleton<IDriveScope, DriveScopeService>();
         services.AddSingleton<ToastService>();
         services.AddSingleton<OperationProgressService>();
+        services.AddSingleton<HealthMonitor>();
         services.AddSingleton(_ => new LocalStateStore(dbPath));
+        services.AddSingleton<ITempFileJournal>(sp => sp.GetRequiredService<LocalStateStore>());
+        services.AddSingleton(sp => new WindowsCopyService(sp.GetRequiredService<FeatureFlags>(), sp.GetRequiredService<ITempFileJournal>()));
+        services.AddSingleton<ICopyService>(sp => sp.GetRequiredService<WindowsCopyService>());
         services.AddSingleton<ICatalogueRepository>(sp =>
         {
-            var perf = PerformanceProfile.Parse(settings.PerformanceMode);
+            var currentSettings = sp.GetRequiredService<SettingsStore>().Current;
+            var perf = PerformanceProfile.Parse(currentSettings.PerformanceMode);
             var log = sp.GetRequiredService<AppLogService>();
-            return new CatalogueRepository(dbPath, perf.ToSqliteBudget(), msg => log.Info("SQLite", msg));
+            var flags = sp.GetRequiredService<FeatureFlags>();
+            return new CatalogueRepository(
+                dbPath,
+                perf.ToSqliteBudget(),
+                msg => log.Debug("SQLite", msg),
+                flags,
+                currentSettings.VacuumMinFreelistMb * 1024L * 1024L,
+                currentSettings.VacuumMinFreelistPercent / 100.0);
         });
         services.AddSingleton<IDriveDiscovery>(_ => new WindowsDriveDiscovery { SkipSleeping = settings.SkipSleeping });
         services.AddSingleton<IFileCatalogueScanner>(_ =>
@@ -133,7 +191,10 @@ public partial class App : System.Windows.Application
             settings,
             settingsPath,
             dbPath,
-            manageWindowsStartup: !isolated));
+            manageWindowsStartup: !isolated,
+            featureFlags: sp.GetRequiredService<FeatureFlags>(),
+            safeDelete: sp.GetRequiredService<ISafeDeleteService>(),
+            settingsStore: sp.GetRequiredService<SettingsStore>()));
 
         var initPerf = PerformanceProfile.Parse(settings.PerformanceMode);
         ShellPreviewService.ConfigureLimits(initPerf.PreviewCacheItems, initPerf.PreviewCacheMb, initPerf.ThumbnailsEnabled);
@@ -175,36 +236,12 @@ public partial class App : System.Windows.Application
 
         var stateStore = _services.GetRequiredService<LocalStateStore>();
         var progressSvc = _services.GetRequiredService<OperationProgressService>();
-        var hubStatePath = Path.Combine(_stateDir!, "hub-state.db");
-        _ = StartupRecoveryService.RunStartupChecksAsync(dbPath, hubStatePath, _stateDir!, stateStore, progressSvc, _log)
-            .ContinueWith(t =>
-            {
-                if (t.IsCompletedSuccessfully)
-                {
-                    var rep = t.Result;
-                    if (rep.HubStateCorrupt)
-                    {
-                        Dispatcher.InvokeAsync(() =>
-                            _services?.GetRequiredService<ToastService>().Show(
-                                "State database recovered",
-                                "hub-state.db was corrupted; a backup was saved and defaults were restored.",
-                                "warn"));
-                    }
-                    else if (rep.CatalogueRebuilt)
-                    {
-                        Dispatcher.InvokeAsync(() =>
-                            _services?.GetRequiredService<ToastService>().Show(
-                                "Catalogue reset",
-                                "The drive index was corrupted after an unexpected shutdown and needs to be re-indexed.",
-                                "warn"));
-                    }
-                }
-            });
+        var toastSvc = _services.GetRequiredService<ToastService>();
 
-        _tray = new TrayService();
-        _tray.Initialize(() => Dispatcher.InvokeAsync(OpenMainWindow), () => Dispatcher.InvokeAsync(Shutdown),
-            settingsPath, stateStore);
-        progressSvc.OperationsChanged += () => Dispatcher.InvokeAsync(() => _tray?.UpdateTooltip(progressSvc.TraySummary));
+        foreach (var (title, detail, tone) in deferredToasts)
+            toastSvc.Show(title, detail, tone);
+        if (preOpenReport is not null)
+            NotifyRecoveryOutcome(preOpenReport, toastSvc);
 
         _listener = ThreadPool.RegisterWaitForSingleObject(_openSignal, (_, _) => Dispatcher.InvokeAsync(OpenMainWindow),
             null, Timeout.Infinite, false);
@@ -214,26 +251,92 @@ public partial class App : System.Windows.Application
         if (motionDirIndex >= 0 && args.Length > motionDirIndex + 1)
         {
             OpenMainWindow();
-            _ = RecordMotionFramesAsync(args[motionDirIndex + 1]);
+            RecordMotionFramesAsync(args[motionDirIndex + 1]).SafeFireAndForget(_log, context: "RecordMotion");
             return;
         }
         var shotDirIndex = Array.IndexOf(args, "--capture-v2");
         if (shotDirIndex >= 0 && args.Length > shotDirIndex + 1)
         {
             OpenMainWindow();
-            _ = CaptureV2ScreenshotsAsync(args[shotDirIndex + 1]);
+            CaptureV2ScreenshotsAsync(args[shotDirIndex + 1]).SafeFireAndForget(_log, context: "CaptureV2");
             return;
         }
         var layoutDirIndex = Array.IndexOf(args, "--capture-layout");
         if (layoutDirIndex >= 0 && args.Length > layoutDirIndex + 1)
         {
             OpenMainWindow();
-            _ = CaptureLayoutMatrixAsync(args[layoutDirIndex + 1]);
+            CaptureLayoutMatrixAsync(args[layoutDirIndex + 1]).SafeFireAndForget(_log, context: "CaptureLayout");
             return;
         }
 #endif
 
+        // Show main window immediately before non-critical background initialization (tray, health poll, recovery)
         if (!startup) OpenMainWindow();
+
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!isolated)
+            {
+                try { StartupRegistration.Apply(settings.StartWithWindows); }
+                catch (Exception ex) { _log?.Error("StartupRegistration", ex); }
+            }
+
+            var healthMonitor = _services.GetRequiredService<HealthMonitor>();
+            healthMonitor.Start(settingsStore, stateStore, _log);
+
+            _tray = new TrayService();
+            _tray.Initialize(
+                () => Dispatcher.InvokeAsync(OpenMainWindow),
+                () => Dispatcher.InvokeAsync(() => RequestExitAsync(fromTray: true).SafeFireAndForget(_log, context: "TrayExit")),
+                settingsStore,
+                stateStore,
+                _log,
+                healthMonitor);
+            progressSvc.OperationsChanged += () => Dispatcher.InvokeAsync(() => _tray?.UpdateTooltip(progressSvc.TraySummary));
+
+            StartupRecoveryService.RunStartupChecksAsync(
+                dbPath,
+                hubStatePath,
+                _stateDir!,
+                stateStore,
+                progressSvc,
+                _log,
+                runDbIntegrity: !featureFlags.StartupRecoveryFirst,
+                priorUncleanShutdown: hadUncleanShutdown,
+                onToastError: (title, detail) => Dispatcher.InvokeAsync(() => toastSvc.Show(title, detail, "error")))
+                .ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully && !featureFlags.StartupRecoveryFirst)
+                        _ = Dispatcher.InvokeAsync(() => NotifyRecoveryOutcome(t.Result, toastSvc));
+                }, TaskScheduler.Default)
+                .SafeFireAndForget(_log, context: "StartupChecks");
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private static void NotifyRecoveryOutcome(StartupRecoveryReport rep, ToastService toasts)
+    {
+        if (rep.HubStateCorrupt)
+        {
+            toasts.Show(
+                "State database recovered",
+                "hub-state.db was corrupted; a backup was saved in backups/ and defaults were restored.",
+                "warn");
+        }
+        if (rep.CatalogueRebuilt)
+        {
+            var drivesMsg = rep.DrivesNeedingReindex is { Count: > 0 } drives
+                ? $" Re-index these drives when plugged in: {string.Join(", ", drives)}."
+                : " Please re-index your drives when plugged in.";
+            var method = rep.CatalogueRecoveredViaVacuum ? "VACUUM INTO" : "table-by-table copy";
+            toasts.Show(
+                "Catalogue recovered",
+                $"catalogue.db was backed up and recovered via {method}.{drivesMsg}",
+                "warn");
+        }
+        else if (!string.IsNullOrWhiteSpace(rep.WarningMessage))
+        {
+            toasts.Show("Startup recovery warning", rep.WarningMessage, "warn");
+        }
     }
 
     private void OpenMainWindow()
@@ -256,8 +359,88 @@ public partial class App : System.Windows.Application
             _services.GetRequiredService<LockViewModel>(),
             startLocked: ws.Settings.LockEnabled);
         MainWindow = win;
-        win.Closed += async (_, _) => await CloseGracefullyAsync();
+        win.Closing += (_, ce) =>
+        {
+            if (_exitApproved || _shutdownInProgress) return;
+            var progress = _services?.GetRequiredService<OperationProgressService>();
+            var activeCount = progress?.ActiveCount ?? 0;
+            var closeAction = ws.Settings.CloseWindowAction;
+
+            if (activeCount > 0)
+            {
+                ce.Cancel = true;
+                var choice = ws.PromptCallback?.Invoke(
+                    "Tasks are running",
+                    $"{activeCount} task{(activeCount == 1 ? " is" : "s are")} running. What would you like to do?",
+                    "Cancel",
+                    "Keep running in tray",
+                    "Stop tasks and exit") ?? "Cancel";
+
+                if (choice == "Keep running in tray")
+                    win.Hide();
+                else if (choice == "Stop tasks and exit")
+                    RequestExitAsync(fromTray: false).SafeFireAndForget(_log, context: "CloseExit");
+                return;
+            }
+
+            if (string.Equals(closeAction, "Tray", StringComparison.OrdinalIgnoreCase))
+            {
+                ce.Cancel = true;
+                win.Hide();
+                return;
+            }
+
+            ce.Cancel = true;
+            RequestExitAsync(fromTray: false).SafeFireAndForget(_log, context: "CloseExit");
+        };
         win.Show();
+    }
+
+    private async Task RequestExitAsync(bool fromTray)
+    {
+        if (_shutdownInProgress) return;
+        if (_services is null)
+        {
+            _exitApproved = true;
+            Shutdown();
+            return;
+        }
+
+        var ws = _services.GetRequiredService<AppWorkspace>();
+        var progress = _services.GetRequiredService<OperationProgressService>();
+        if (fromTray && progress.HasActive)
+        {
+            var activeCount = progress.ActiveCount;
+            var choice = ws.PromptCallback?.Invoke(
+                "Tasks are running",
+                $"{activeCount} task{(activeCount == 1 ? " is" : "s are")} running. What would you like to do?",
+                "Cancel",
+                "Keep running in tray",
+                "Stop tasks and exit") ?? "Cancel";
+
+            if (choice != "Stop tasks and exit")
+                return;
+        }
+
+        _shutdownInProgress = true;
+        _exitApproved = true;
+        try
+        {
+            // Cancel active operations and wait briefly for them to unwind before closing DB writer
+            if (progress.HasActive)
+            {
+                progress.CancelAllActive();
+                var waitStart = Environment.TickCount64;
+                while (progress.HasActive && Environment.TickCount64 - waitStart < 6000)
+                    await Task.Delay(50);
+            }
+
+            await CloseGracefullyAsync();
+        }
+        finally
+        {
+            _shutdownInProgress = false;
+        }
     }
 
     private async Task CloseGracefullyAsync()
@@ -266,34 +449,77 @@ public partial class App : System.Windows.Application
         {
             if (_services is not null)
             {
+                _services.GetRequiredService<SettingsStore>().Flush();
                 var repo = _services.GetRequiredService<ICatalogueRepository>();
                 await repo.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
             }
         }
-        catch (Exception ex) { LogError(ex, "Close catalogue"); }
+        catch (Exception ex) { _log?.Error("CloseCatalogue", ex); }
         finally { Shutdown(); }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        if (!string.IsNullOrEmpty(_stateDir))
+        if (_ownsSession && !string.IsNullOrEmpty(_stateDir))
             StartupRecoveryService.MarkSessionCleanExit(_stateDir);
         _listener?.Unregister(null);
         _openSignal?.Dispose();
+        _instanceMutex?.ReleaseMutex();
+        _instanceMutex?.Dispose();
         _tray?.Dispose();
-        _services?.Dispose();
+        if (_services is not null)
+        {
+            var sp = _services;
+            _services = null;
+            try
+            {
+                Task.Run(async () => await sp.DisposeAsync()).Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                _log?.Error("DisposeServices", ex);
+            }
+        }
+        _log?.Dispose();
         base.OnExit(e);
+    }
+
+    private void HandleException(Exception ex, string context, bool showDialogIfAllowed, bool triggerCardIfAllowed)
+    {
+        var decision = _exceptionGuard.Evaluate(ex);
+        if (decision.ShouldLog)
+        {
+            if (decision.RepeatCount > 1)
+                _log?.ErrorWithRepeatCount(context, AppLogService.Redact(ex.Message), decision.RedactedDetails, decision.RepeatCount);
+            else
+                _log?.Error(context, ex);
+        }
+
+        if (decision.ShouldShowPageFailureCard && triggerCardIfAllowed)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    _services?.GetRequiredService<ShellViewModel>().ShowPageLoadFailureCard(decision.RedactedDetails);
+                }
+                catch { }
+            });
+            return;
+        }
+
+        if (showDialogIfAllowed && decision.ShouldShowDialog)
+            ShowCrashDialog(ex, decision.RedactedDetails);
     }
 
     private bool _showingCrashDialog;
 
-    private void ShowCrashDialog(Exception ex)
+    private void ShowCrashDialog(Exception ex, string redactedDetails)
     {
         if (_showingCrashDialog) return;
         _showingCrashDialog = true;
         try
         {
-            var details = AppLogService.Redact(ex.ToString());
             var result = MessageBox.Show(
                 $"Something went wrong, but your data is safe.\n\n{ex.Message}\n\n" +
                 "Click Yes to copy redacted error details, No to open the log folder, or Cancel to continue.",
@@ -303,7 +529,7 @@ public partial class App : System.Windows.Application
 
             if (result == MessageBoxResult.Yes)
             {
-                try { Clipboard.SetText(details); } catch { }
+                try { Clipboard.SetText(redactedDetails); } catch { }
             }
             else if (result == MessageBoxResult.No && _log is not null)
             {
@@ -316,20 +542,8 @@ public partial class App : System.Windows.Application
         }
     }
 
-    internal void LogError(Exception error, string context = "Unexpected error")
-    {
+    internal void LogError(Exception error, string context = "Unexpected error") =>
         _log?.Error(context, error);
-        try
-        {
-            if (_logPath is null) return;
-            lock (_logLock)
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(_logPath)!);
-                File.AppendAllText(_logPath, $"{DateTimeOffset.Now:O} [{context}] {AppLogService.Redact(error.ToString())}{Environment.NewLine}{Environment.NewLine}");
-            }
-        }
-        catch (Exception ex) { Trace.TraceWarning("Log failed: {0}", ex.Message); }
-    }
 
 #if DEBUG
     private async Task CaptureV2ScreenshotsAsync(string outDir)

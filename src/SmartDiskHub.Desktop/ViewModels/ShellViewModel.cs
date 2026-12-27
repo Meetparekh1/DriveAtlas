@@ -34,6 +34,8 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private bool _isNotificationsOpen;
     [ObservableProperty] private bool _isLocked;
     [ObservableProperty] private bool _showDriveSwitcher = true;
+    [ObservableProperty] private bool _hasPageLoadError;
+    [ObservableProperty] private string _pageLoadErrorDetails = "";
 
     public ObservableCollection<NavItemVm> HubNav { get; } = [];
     public ObservableCollection<NavItemVm> UtilitiesNav { get; } = [];
@@ -50,7 +52,11 @@ public sealed partial class ShellViewModel : ObservableObject
     public IRelayCommand OpenSettingsCommand { get; }
     public IRelayCommand LockAppCommand { get; }
     public IRelayCommand ToggleNotificationsCommand { get; }
+    public IRelayCommand ClearNotificationsCommand { get; }
+    public IRelayCommand CloseNotificationsCommand { get; }
     public IRelayCommand<DriveScopeOption> SelectScopeCommand { get; }
+    public IRelayCommand CopyPageLoadErrorCommand { get; }
+    public IRelayCommand DismissPageLoadErrorCommand { get; }
 
     public ShellViewModel(AppWorkspace ws, Func<AppPage, PageViewModelBase> pageFactory)
     {
@@ -70,10 +76,31 @@ public sealed partial class ShellViewModel : ObservableObject
         OpenPaletteCommand = new RelayCommand(() => IsPaletteOpen = !IsPaletteOpen);
         OpenSettingsCommand = new RelayCommand(() => _nav.Navigate(AppPage.Settings));
         LockAppCommand = new RelayCommand(() => _ws.Messenger.Send(new LockRequestedMessage()));
-        ToggleNotificationsCommand = new RelayCommand(() => IsNotificationsOpen = !IsNotificationsOpen);
+        ToggleNotificationsCommand = new RelayCommand(() =>
+        {
+            IsNotificationsOpen = !IsNotificationsOpen;
+            if (IsNotificationsOpen) _ws.Toasts.MarkAllRead();
+        });
+        ClearNotificationsCommand = new RelayCommand(() => _ws.Toasts.ClearHistory());
+        CloseNotificationsCommand = new RelayCommand(() => IsNotificationsOpen = false);
         SelectScopeCommand = new RelayCommand<DriveScopeOption>(opt =>
         {
             if (opt is not null) _scope.Select(opt);
+        });
+        CopyPageLoadErrorCommand = new RelayCommand(() =>
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(PageLoadErrorDetails))
+                    System.Windows.Clipboard.SetText(PageLoadErrorDetails);
+                _ws.Toasts.Show("Copied", "Redacted error details copied to clipboard.", "ok");
+            }
+            catch { }
+        });
+        DismissPageLoadErrorCommand = new RelayCommand(() =>
+        {
+            HasPageLoadError = false;
+            PageLoadErrorDetails = "";
         });
 
         RebuildNav();
@@ -145,6 +172,14 @@ public sealed partial class ShellViewModel : ObservableObject
                 victimVm.OnEvictedFromCache();
             }
         }
+    }
+
+    public void ShowPageLoadFailureCard(string redactedDetails)
+    {
+        PageLoadErrorDetails = redactedDetails;
+        HasPageLoadError = true;
+        if (_nav.CurrentPage != AppPage.Overview)
+            _nav.Navigate(AppPage.Overview);
     }
 
     private void ApplyNavigation(AppPage page, string? parameter)

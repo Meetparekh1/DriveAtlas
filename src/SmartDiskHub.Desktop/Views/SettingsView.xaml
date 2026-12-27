@@ -30,7 +30,7 @@
         <ItemsControl ItemsSource="{Binding SectionItems}">
           <ItemsControl.ItemTemplate>
             <DataTemplate DataType="{x:Type vm:SettingsNavItem}">
-              <Button Style="{StaticResource NavButton}" Content="{Binding Name}" Tag="{Binding ActiveTag}" Padding="12,8"
+              <Button Style="{StaticResource SubNavButton}" Content="{Binding Name}" Tag="{Binding ActiveTag}"
                       Command="{Binding DataContext.SelectSectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                       CommandParameter="{Binding Name}"/>
             </DataTemplate>
@@ -52,6 +52,25 @@
                   <StackPanel>
                     <TextBlock Text="Start with Windows" FontWeight="SemiBold"/>
                     <TextBlock Text="Launch quietly in the system tray to keep monitoring drive health." Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+
+              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
+                <DockPanel>
+                  <Border DockPanel.Dock="Right" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="14" Padding="3">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Content="Keep in tray" Style="{StaticResource SegmentedItem}" GroupName="CloseAction"
+                                   IsChecked="{Binding CloseWindowAction, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Tray, Mode=OneWay}"
+                                   Command="{Binding SetCloseWindowActionCommand}" CommandParameter="Tray"/>
+                      <RadioButton Content="Exit" Style="{StaticResource SegmentedItem}" GroupName="CloseAction"
+                                   IsChecked="{Binding CloseWindowAction, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Exit, Mode=OneWay}"
+                                   Command="{Binding SetCloseWindowActionCommand}" CommandParameter="Exit"/>
+                    </StackPanel>
+                  </Border>
+                  <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="When I close the window" FontWeight="SemiBold"/>
+                    <TextBlock Text="Keep running in the system tray (default) or exit completely." Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                 </DockPanel>
               </Border>
@@ -86,7 +105,10 @@
 
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
                 <DockPanel>
-                  <Button DockPanel.Dock="Right" Content="Open folder" Command="{Binding OpenDataFolderCommand}"/>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Export diagnostics" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Command="{Binding SaveDiagnosticReportCommand}"/>
+                    <Button Content="Open folder" Command="{Binding OpenDataFolderCommand}"/>
+                  </StackPanel>
                   <StackPanel Margin="0,0,12,0">
                     <TextBlock Text="Local data folder" FontWeight="SemiBold"/>
                     <TextBlock Text="{Binding DataFolderPath}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
@@ -101,6 +123,7 @@
               <TextBlock Text="Appearance" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16"/>
               <TextBlock Text="Style" Style="{StaticResource CaptionText}" Margin="0,0,0,10"/>
 
+              <!-- Preview thumbnails are intentionally fixed representative swatches for Flat vs Glass styles (7.9) -->
               <UniformGrid Columns="2" Margin="0,0,0,22">
                 <Button Background="Transparent" BorderThickness="0" Padding="0" Height="Auto" Margin="0,0,8,0"
                         HorizontalContentAlignment="Stretch" Command="{Binding SetStyleCommand}" CommandParameter="Flat">
@@ -117,13 +140,7 @@
                           </StackPanel>
                         </Grid>
                       </Border>
-                      <Grid>
-                        <TextBlock Text="Flat" FontWeight="SemiBold"/>
-                        <Border Style="{StaticResource BadgeBorder}" Background="{DynamicResource AccentSoftBrush}"
-                                BorderBrush="{DynamicResource AccentBorderBrush}" HorizontalAlignment="Right">
-                          <TextBlock Text="Default" Style="{StaticResource BadgeText}" Foreground="{DynamicResource AccentBrush}"/>
-                        </Border>
-                      </Grid>
+                      <TextBlock Text="Flat" FontWeight="SemiBold"/>
                       <TextBlock Text="Solid surfaces, crisp lines. Fastest." Style="{StaticResource CaptionText}" FontSize="11.5" Margin="0,3,0,0"/>
                     </StackPanel>
                   </Border>
@@ -145,7 +162,13 @@
                           </StackPanel>
                         </Grid>
                       </Border>
-                      <TextBlock Text="Glass" FontWeight="SemiBold"/>
+                      <Grid>
+                        <TextBlock Text="Glass" FontWeight="SemiBold"/>
+                        <Border Style="{StaticResource BadgeBorder}" Background="{DynamicResource AccentSoftBrush}"
+                                BorderBrush="{DynamicResource AccentBorderBrush}" HorizontalAlignment="Right">
+                          <TextBlock Text="Default" Style="{StaticResource BadgeText}" Foreground="{DynamicResource AccentBrush}"/>
+                        </Border>
+                      </Grid>
                       <TextBlock Text="Translucent Light &amp; Dark glass with specular glints." Style="{StaticResource CaptionText}" FontSize="11.5" Margin="0,3,0,0"/>
                     </StackPanel>
                   </Border>
@@ -176,7 +199,17 @@
 
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
                 <DockPanel>
-                  <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Accents}" VerticalAlignment="Center">
+                  <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Accents}" VerticalAlignment="Center"
+                                IsEnabled="{Binding IsAccentPickerEnabled}">
+                    <ItemsControl.Style>
+                      <Style TargetType="ItemsControl">
+                        <Style.Triggers>
+                          <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4"/>
+                          </Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </ItemsControl.Style>
                     <ItemsControl.ItemsPanel>
                       <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
@@ -191,8 +224,8 @@
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
                   <StackPanel>
-                    <TextBlock Text="Accent colour (Flat mode)" FontWeight="SemiBold"/>
-                    <TextBlock Text="Buttons and highlights" Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                    <TextBlock Text="Accent colour" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding AccentPickerNote}" Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                 </DockPanel>
               </Border>
@@ -325,13 +358,13 @@
                   </Grid>
                   <Grid>
                     <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="150"/>
+                      <ColumnDefinition Width="195"/>
                       <ColumnDefinition Width="*"/>
                       <ColumnDefinition Width="52"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
                       <TextBlock Text="Card opacity" FontWeight="SemiBold"/>
-                      <TextBlock Text="{Binding EffectiveOpacityNote}" Style="{StaticResource CaptionText}" FontSize="11"/>
+                      <TextBlock Text="{Binding EffectiveOpacityNote}" Style="{StaticResource CaptionText}" FontSize="11" TextWrapping="Wrap"/>
                     </StackPanel>
                     <Slider Grid.Column="1" Minimum="40" Maximum="90" Value="{Binding CardOpacityPercent}" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" Text="{Binding CardOpacityPercent, StringFormat={}{0}%}" FontFamily="{StaticResource MonoFont}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -366,7 +399,7 @@
                   <Button DockPanel.Dock="Right" Content="Reset appearance" Style="{StaticResource SecondaryButton}" Command="{Binding ResetAppearanceCommand}"/>
                   <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="Reset appearance" FontWeight="SemiBold"/>
-                    <TextBlock Text="Restore default backdrop, 24 px blur, and 65% opacity" Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                    <TextBlock Text="Restore default Glass Light wallpaper, 40 px blur, and 40% opacity" Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                 </DockPanel>
               </Border>
@@ -376,13 +409,20 @@
             <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource EqualityToVisibilityConverter}, ConverterParameter='Scanning &amp; index'}">
               <TextBlock Text="Scanning &amp; index" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,14"/>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
-                <DockPanel>
-                  <ComboBox DockPanel.Dock="Right" MinWidth="160" ItemsSource="{Binding Profiles}" SelectedItem="{Binding Profile}"/>
-                  <StackPanel>
-                    <TextBlock Text="Drive scan profile" FontWeight="SemiBold"/>
-                    <TextBlock Text="Balanced, Performance, Eco, or Preservation for older HDDs." Style="{StaticResource CaptionText}" FontSize="11.5"/>
-                  </StackPanel>
-                </DockPanel>
+                <StackPanel>
+                  <DockPanel>
+                    <ComboBox DockPanel.Dock="Right" MinWidth="160" ItemsSource="{Binding Profiles}" SelectedItem="{Binding Profile}"/>
+                    <StackPanel>
+                      <TextBlock Text="Drive scan profile" FontWeight="SemiBold"/>
+                      <TextBlock Text="Controls concurrency, I/O load, thermal safety, and sleeping drives." Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                          CornerRadius="10" Padding="12,9" Margin="0,10,0,0">
+                    <TextBlock Text="{Binding ProfileDescription}" Style="{StaticResource CaptionText}" FontSize="11.5" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextDimBrush}"/>
+                  </Border>
+                </StackPanel>
               </Border>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
                 <DockPanel>
@@ -401,6 +441,32 @@
                     <TextBlock Text="Automatically pause indexing when NVMe temperature reaches this limit (35–85 °C)." Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                 </DockPanel>
+              </Border>
+              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
+                <DockPanel>
+                  <TextBox DockPanel.Dock="Right" Width="90" Text="{Binding CleanerMinimumAgeHours, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource MonoFont}"/>
+                  <StackPanel>
+                    <TextBlock Text="Cleaner minimum file age (hours)" FontWeight="SemiBold"/>
+                    <TextBlock Text="Skip temp and cache files modified more recently than this threshold (default 24 hours)." Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
+                <StackPanel>
+                  <DockPanel>
+                    <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" IsChecked="{Binding LimitHashingReadSpeed}"/>
+                    <StackPanel>
+                      <TextBlock Text="Limit disk read speed during hashing" FontWeight="SemiBold"/>
+                      <TextBlock Text="Applies only to full content hashing (never metadata scans or USN updates). Active when HashingIoCap feature flag is enabled." Style="{StaticResource CaptionText}" FontSize="11.5" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,10,0,0" IsEnabled="{Binding LimitHashingReadSpeed}">
+                    <TextBlock Text="SSD cap (MiB/s):" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}"/>
+                    <TextBox Width="72" Text="{Binding HashingMaxReadMiBpsSsd, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource MonoFont}" Margin="0,0,18,0"/>
+                    <TextBlock Text="HDD cap (MiB/s):" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource CaptionText}"/>
+                    <TextBox Width="72" Text="{Binding HashingMaxReadMiBpsHdd, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource MonoFont}"/>
+                  </StackPanel>
+                </StackPanel>
               </Border>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
                 <StackPanel>
@@ -581,7 +647,7 @@
               </Border>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12">
                 <WrapPanel Orientation="Horizontal">
-                  <Button Content="Save diagnostic report" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Command="{Binding SaveDiagnosticReportCommand}"/>
+                  <Button Content="Export diagnostics" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Command="{Binding SaveDiagnosticReportCommand}"/>
                   <Button Content="Send feedback" Style="{StaticResource PrimaryButton}" Command="{Binding SendFeedbackCommand}"/>
                 </WrapPanel>
               </Border>

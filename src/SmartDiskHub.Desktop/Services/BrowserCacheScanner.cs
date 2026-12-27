@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Enumeration;
 using SmartDiskHub.Infrastructure;
 
 namespace SmartDiskHub.Desktop.Services;
@@ -9,8 +10,10 @@ namespace SmartDiskHub.Desktop.Services;
 /// </summary>
 public static class BrowserCacheScanner
 {
-    public static Task<IReadOnlyList<CleanerCandidate>> ScanWindowsTempAsync(CancellationToken ct) => Task.Run<IReadOnlyList<CleanerCandidate>>(() =>
+    public static Task<IReadOnlyList<CleanerCandidate>> ScanWindowsTempAsync(CancellationToken ct, TimeSpan? minimumFileAge = null) => Task.Run<IReadOnlyList<CleanerCandidate>>(() =>
     {
+        var cutoffUtc = DateTime.UtcNow - (minimumFileAge ?? TimeSpan.FromHours(24));
+        var enforceAge = (minimumFileAge ?? TimeSpan.FromHours(24)) > TimeSpan.Zero;
         var results = new List<CleanerCandidate>();
         var roots = new[] { Path.GetTempPath(), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp") }
             .Where(Directory.Exists)
@@ -19,13 +22,15 @@ public static class BrowserCacheScanner
         foreach (var root in roots)
         {
             ct.ThrowIfCancellationRequested();
-            CollectFiles(root, "Windows temp", results, ct, maxFiles: 2500);
+            CollectFiles(root, "Windows temp", results, ct, maxFiles: 2500, enforceAge, cutoffUtc);
         }
         return results;
     }, ct);
 
-    public static Task<IReadOnlyList<CleanerCandidate>> ScanBrowserCachesAsync(CancellationToken ct) => Task.Run<IReadOnlyList<CleanerCandidate>>(() =>
+    public static Task<IReadOnlyList<CleanerCandidate>> ScanBrowserCachesAsync(CancellationToken ct, TimeSpan? minimumFileAge = null) => Task.Run<IReadOnlyList<CleanerCandidate>>(() =>
     {
+        var cutoffUtc = DateTime.UtcNow - (minimumFileAge ?? TimeSpan.FromHours(24));
+        var enforceAge = (minimumFileAge ?? TimeSpan.FromHours(24)) > TimeSpan.Zero;
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var roots = new[]
         {
@@ -38,41 +43,48 @@ public static class BrowserCacheScanner
         foreach (var root in roots)
         {
             ct.ThrowIfCancellationRequested();
-            CollectFiles(root, "Browser caches", results, ct, maxFiles: 2500);
+            CollectFiles(root, "Browser caches", results, ct, maxFiles: 2500, enforceAge, cutoffUtc);
         }
         return results;
     }, ct);
 
-    private static void CollectFiles(string root, string category, List<CleanerCandidate> results, CancellationToken ct, int maxFiles)
+    private static void CollectFiles(string root, string category, List<CleanerCandidate> results, CancellationToken ct, int maxFiles, bool enforceAge, DateTime cutoffUtc)
     {
-        var stack = new Stack<string>();
-        stack.Push(root);
-        var count = 0;
-        while (stack.Count > 0 && count < maxFiles)
+        var options = new EnumerationOptions
         {
-            ct.ThrowIfCancellationRequested();
-            var dir = stack.Pop();
-            IEnumerable<string> entries;
-            try { entries = Directory.EnumerateFileSystemEntries(dir); }
-            catch { continue; }
-            foreach (var entry in entries)
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System
+        };
+
+        var enumerable = new FileSystemEnumerable<CleanerCandidate?>(
+            root,
+            (ref FileSystemEntry entry) =>
+            {
+                if (entry.IsDirectory) return null;
+                var name = entry.FileName.ToString();
+                if (StorageCleanerService.IsOfficeLockFile(name)) return null;
+                var lastWriteUtc = entry.LastWriteTimeUtc.UtcDateTime;
+                if (enforceAge && lastWriteUtc > cutoffUtc) return null;
+                return new CleanerCandidate(name, entry.ToFullPath(), category, entry.Length, false, lastWriteUtc);
+            },
+            options);
+
+        var count = 0;
+        try
+        {
+            foreach (var candidate in enumerable)
             {
                 ct.ThrowIfCancellationRequested();
-                try
-                {
-                    var attrs = File.GetAttributes(entry);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
-                    if ((attrs & FileAttributes.Directory) != 0) stack.Push(entry);
-                    else
-                    {
-                        var fi = new FileInfo(entry);
-                        results.Add(new(fi.Name, entry, category, fi.Length, false, fi.LastWriteTimeUtc));
-                        count++;
-                        if (count >= maxFiles) break;
-                    }
-                }
-                catch { }
+                if (candidate is null) continue;
+                results.Add(candidate);
+                count++;
+                if (count >= maxFiles) break;
             }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Skip inaccessible roots cleanly.
         }
     }
 }

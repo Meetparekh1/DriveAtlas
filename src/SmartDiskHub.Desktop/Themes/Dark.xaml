@@ -4,11 +4,12 @@
   <Color x:Key="BgColor">#0F1012</Color>
   <Color x:Key="SurfaceColor">#16171A</Color>
   <Color x:Key="Surface2Color">#1C1D21</Color>
+  <Color x:Key="SurfaceMutedColor">#1F2126</Color>
   <Color x:Key="LineColor">#26282D</Color>
   <Color x:Key="Line2Color">#33353B</Color>
   <Color x:Key="TextColor">#ECEBE6</Color>
-  <Color x:Key="TextDimColor">#8D8F96</Color>
-  <Color x:Key="TextMuteColor">#5D6067</Color>
+  <Color x:Key="TextDimColor">#9A9CA3</Color>
+  <Color x:Key="TextMuteColor">#7D8088</Color>
 
   <!-- Accent (overridden dynamically by ThemeService) -->
   <Color x:Key="AccentColor">#C8F53C</Color>
@@ -19,6 +20,8 @@
   <!-- Data colors -->
   <Color x:Key="SystemAppsColor">#8B97FF</Color>
   <Color x:Key="UserDataColor">#F3A95B</Color>
+  <Color x:Key="SuccessColor">#4DE0A5</Color>
+  <Color x:Key="WarnColor">#F3A95B</Color>
   <Color x:Key="DangerColor">#F0706A</Color>
   <Color x:Key="UncategorizedColor">#A5A6AE</Color>
 
@@ -27,10 +30,13 @@
   <SolidColorBrush x:Key="TitleBarBrush" Color="{StaticResource BgColor}"/>
   <SolidColorBrush x:Key="SidebarBrush" Color="{StaticResource BgColor}"/>
   <SolidColorBrush x:Key="MainBgBrush" Color="{StaticResource BgColor}"/>
+  <SolidColorBrush x:Key="PageHeaderTextBrush" Color="{StaticResource TextColor}"/>
+  <SolidColorBrush x:Key="PageHeaderDimBrush" Color="{StaticResource TextDimColor}"/>
   <SolidColorBrush x:Key="ChromeDividerBrush" Color="{StaticResource LineColor}"/>
 
   <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>
   <SolidColorBrush x:Key="Surface2Brush" Color="{StaticResource Surface2Color}"/>
+  <SolidColorBrush x:Key="SurfaceMutedBrush" Color="{StaticResource SurfaceMutedColor}"/>
   <SolidColorBrush x:Key="LineBrush" Color="{StaticResource LineColor}"/>
   <SolidColorBrush x:Key="Line2Brush" Color="{StaticResource Line2Color}"/>
   <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
@@ -44,6 +50,8 @@
 
   <SolidColorBrush x:Key="SystemAppsBrush" Color="{StaticResource SystemAppsColor}"/>
   <SolidColorBrush x:Key="UserDataBrush" Color="{StaticResource UserDataColor}"/>
+  <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
+  <SolidColorBrush x:Key="WarnBrush" Color="{StaticResource WarnColor}"/>
   <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}"/>
   <SolidColorBrush x:Key="UncategorizedBrush" Color="{StaticResource UncategorizedColor}"/>
 

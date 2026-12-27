@@ -47,6 +47,11 @@ public interface ICopyService
     Task<CopyOutcome> CopyFileAsync(string sourcePath,string destinationPath,bool replace,bool verify,
         IProgress<CopyProgress>? progress,CancellationToken cancellationToken);
 }
+public interface ITempFileJournal
+{
+    Task RecordAsync(string tempPath,CancellationToken cancellationToken=default);
+    Task RemoveAsync(string tempPath,CancellationToken cancellationToken=default);
+}
 public sealed record DriveRow(DiskSnapshot Disk, SavedDisk? Saved, IdentityMatch Match, bool Online);
 
 public sealed class RefreshCatalogue(IDriveDiscovery discovery, ICatalogueRepository repository)

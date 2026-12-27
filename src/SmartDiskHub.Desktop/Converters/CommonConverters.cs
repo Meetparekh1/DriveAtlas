@@ -73,47 +73,6 @@ public sealed class CountToVisibilityConverter : IValueConverter
         throw new NotSupportedException();
 }
 
-public sealed class BadgeToneConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        var tone = value?.ToString()?.ToLowerInvariant() ?? "neutral";
-        var role = parameter?.ToString() ?? "fg";
-        var app = System.Windows.Application.Current;
-        if (app is null) return Brushes.Gray;
-        return (tone, role) switch
-        {
-            ("ok" or "connected" or "healthy" or "done" or "uploaded" or "safe" or "on" or "good", "fg") =>
-                app.TryFindResource("AccentBrush") as Brush ?? Brushes.LimeGreen,
-            ("ok" or "connected" or "healthy" or "done" or "uploaded" or "safe" or "on" or "good", "bg") =>
-                app.TryFindResource("AccentSoftBrush") as Brush ?? Brushes.Transparent,
-            ("ok" or "connected" or "healthy" or "done" or "uploaded" or "safe" or "on" or "good", "bd") =>
-                app.TryFindResource("AccentBorderBrush") as Brush ?? Brushes.LimeGreen,
-
-            ("warn" or "watch" or "paused" or "review", "fg") =>
-                app.TryFindResource("UserDataBrush") as Brush ?? Brushes.Orange,
-            ("warn" or "watch" or "paused" or "review", "bg") =>
-                app.TryFindResource("WarnSoftBrush") as Brush ?? Brushes.Transparent,
-            ("warn" or "watch" or "paused" or "review", "bd") =>
-                app.TryFindResource("WarnBorderBrush") as Brush ?? Brushes.Orange,
-
-            ("error" or "failed" or "danger" or "offline-error" or "warning", "fg") =>
-                app.TryFindResource("DangerBrush") as Brush ?? Brushes.IndianRed,
-            ("error" or "failed" or "danger" or "offline-error" or "warning", "bg") =>
-                app.TryFindResource("DangerSoftBrush") as Brush ?? Brushes.Transparent,
-            ("error" or "failed" or "danger" or "offline-error" or "warning", "bd") =>
-                app.TryFindResource("DangerBorderBrush") as Brush ?? Brushes.IndianRed,
-
-            (_, "fg") => app.TryFindResource("TextDimBrush") as Brush ?? Brushes.Gray,
-            (_, "bg") => Brushes.Transparent,
-            _ => app.TryFindResource("Line2Brush") as Brush ?? Brushes.DimGray
-        };
-    }
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-}
-
 public sealed class IconGeometryConverter : IValueConverter
 {
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)

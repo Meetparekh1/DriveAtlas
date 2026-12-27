@@ -148,6 +148,7 @@ public sealed partial class DrivesViewModel : PageViewModelBase
     public override void OnEvictedFromCache()
     {
         _ws.Catalogue.PropertyChanged -= OnCataloguePropertyChanged;
+        _ws.Messenger.UnregisterAll(this);
         base.OnEvictedFromCache();
     }
 

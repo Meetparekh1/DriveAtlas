@@ -40,7 +40,7 @@ public sealed partial class DeletedHistoryRow : ObservableObject
 public sealed partial class CleanerViewModel : PageViewModelBase
 {
     private readonly AppWorkspace _ws;
-    private readonly StorageCleanerService _cleaner = new();
+    private readonly StorageCleanerService _cleaner;
     private CancellationTokenSource? _cts;
     private string _targetFolder = "";
     private bool _showAllDeleted;
@@ -77,6 +77,7 @@ public sealed partial class CleanerViewModel : PageViewModelBase
     public CleanerViewModel(AppWorkspace ws)
     {
         _ws = ws;
+        _cleaner = new StorageCleanerService(ws.SafeDelete, ws.FeatureFlags);
         SetTabCommand = new RelayCommand<string>(t => { if (!string.IsNullOrWhiteSpace(t)) SelectedTab = t; });
         PickTargetCommand = new RelayCommand(() =>
         {
@@ -85,13 +86,13 @@ public sealed partial class CleanerViewModel : PageViewModelBase
             {
                 _targetFolder = dlg.FolderName;
                 TargetDisplay = dlg.FolderName;
-                _ = ScanAllAsync();
+                ScanAllAsync().SafeFireAndForget(context: "CleanerScan");
             }
         });
         RescanCommand = new AsyncRelayCommand(ScanAllAsync);
         CleanSelectedCommand = new AsyncRelayCommand(CleanSelectedAsync);
         RestoreDeletedCommand = new AsyncRelayCommand<DeletedHistoryRow>(RestoreItemAsync);
-        ToggleShowAllCommand = new RelayCommand(() => { _showAllDeleted = !_showAllDeleted; _ = LoadDeletedAsync(); });
+        ToggleShowAllCommand = new RelayCommand(() => { _showAllDeleted = !_showAllDeleted; LoadDeletedAsync().SafeFireAndForget(context: "LoadDeleted"); });
 
         TopBarActions.Add(new("Rescan", "IconRefresh", RescanCommand, IsPrimary: true));
 
@@ -106,14 +107,15 @@ public sealed partial class CleanerViewModel : PageViewModelBase
         });
 
         SeedCategories();
-        _ = LoadDeletedAsync();
+        LoadDeletedAsync().SafeFireAndForget(context: "LoadDeleted");
     }
 
     private void SeedCategories()
     {
         Categories.Clear();
-        Categories.Add(new() { Name = "Temp & junk files", Description = ".tmp, .bak, Thumbs.db", Badge = "Safe", BadgeTone = "ok", IsChecked = true, OnChanged = UpdateSummary });
-        Categories.Add(new() { Name = "Empty folders", Description = "0 empty folders", Badge = "Safe", BadgeTone = "ok", IsChecked = true, OnChanged = UpdateSummary });
+        Categories.Add(new() { Name = "Temp & junk files", Description = ".tmp, .temp, .chk, .gid, Thumbs.db", Badge = "Safe", BadgeTone = "ok", IsChecked = true, OnChanged = UpdateSummary });
+        Categories.Add(new() { Name = "Backup & old files (review)", Description = ".bak, .old", Badge = "Review", BadgeTone = "warn", IsChecked = false, OnChanged = UpdateSummary });
+        Categories.Add(new() { Name = "Empty folders", Description = "0 empty folders", Badge = "Review", BadgeTone = "warn", IsChecked = false, OnChanged = UpdateSummary });
         Categories.Add(new() { Name = "Windows temp", Description = @"%TEMP%, Windows\Temp", Badge = "Safe", BadgeTone = "ok", IsChecked = true, OnChanged = UpdateSummary });
         Categories.Add(new() { Name = "Browser caches", Description = "Edge, Chrome, Brave", Badge = "Review", BadgeTone = "warn", IsChecked = false, OnChanged = UpdateSummary });
     }
@@ -139,11 +141,12 @@ public sealed partial class CleanerViewModel : PageViewModelBase
             TargetDisplay = $"{m} (whole drive)";
         }
         else TargetDisplay = _targetFolder;
-        _ = LoadDeletedAsync();
+        LoadDeletedAsync().SafeFireAndForget(context: "LoadDeleted");
     }
 
     public override void OnEvictedFromCache()
     {
+        _ws.Messenger.UnregisterAll(this);
         _cts?.Cancel();
         foreach (var c in Categories) c.Items.Clear();
         RecentlyDeleted.Clear();
@@ -163,31 +166,68 @@ public sealed partial class CleanerViewModel : PageViewModelBase
         try
         {
             _ws.Progress.Report(new OperationProgress("cleaner", AppPage.Cleaner, "Scanning temp & cache files…", CancelAction: () => _cts?.Cancel()), force: true);
+            var minAge = TimeSpan.FromHours(Math.Max(0, _ws.Settings.CleanerMinimumAgeHours));
             var root = _targetFolder;
+            var perf = PerformanceProfile.Parse(_ws.Settings.PerformanceMode).Mode;
+            var maxParallel = perf switch
+            {
+                PerformanceMode.Low => 2,
+                PerformanceMode.High => 4,
+                _ => 3
+            };
+            using var gate = new SemaphoreSlim(maxParallel, maxParallel);
+
+            void RefreshCategory(CleanerCategoryVm cat)
+            {
+                cat.TotalBytes = cat.Items.Sum(i => i.Size);
+                cat.SizeText = SizeFormatter.Format(cat.TotalBytes);
+            }
+
+            async Task RunCategoryAsync(Func<Task> work)
+            {
+                await gate.WaitAsync(ct);
+                try { await work(); }
+                finally { gate.Release(); }
+            }
+
+            var tasks = new List<Task>(3);
+
             if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
             {
-                // Run existing StorageCleanerService (bounded to target folder)
-                var baseItems = await _cleaner.ScanAsync(root, new(true, false, true), null, ct);
-                foreach (var item in baseItems)
+                tasks.Add(RunCategoryAsync(async () =>
                 {
-                    if (item.IsFolder) Categories[1].Items.Add(item);
-                    else Categories[0].Items.Add(item);
-                }
+                    var baseItems = await _cleaner.ScanAsync(root, new CleanerScanOptions(true, false, true, true, minAge), null, ct);
+                    foreach (var item in baseItems)
+                    {
+                        if (item.IsFolder) Categories[2].Items.Add(item);
+                        else if (string.Equals(item.Category, StorageCleanerService.CategoryBackupAndOld, StringComparison.Ordinal)) Categories[1].Items.Add(item);
+                        else Categories[0].Items.Add(item);
+                    }
+                    Categories[2].Description = $"{Categories[2].Items.Count:N0} empty folders";
+                    RefreshCategory(Categories[0]);
+                    RefreshCategory(Categories[1]);
+                    RefreshCategory(Categories[2]);
+                    UpdateSummary();
+                }));
             }
 
-            var winTemp = await BrowserCacheScanner.ScanWindowsTempAsync(ct);
-            Categories[2].Items.AddRange(winTemp);
-
-            var browser = await BrowserCacheScanner.ScanBrowserCachesAsync(ct);
-            Categories[3].Items.AddRange(browser);
-
-            Categories[1].Description = $"{Categories[1].Items.Count:N0} empty folders";
-            foreach (var c in Categories)
+            tasks.Add(RunCategoryAsync(async () =>
             {
-                c.TotalBytes = c.Items.Sum(i => i.Size);
-                c.SizeText = SizeFormatter.Format(c.TotalBytes);
-            }
-            UpdateSummary();
+                var winTemp = await BrowserCacheScanner.ScanWindowsTempAsync(ct, minAge);
+                Categories[3].Items.AddRange(winTemp);
+                RefreshCategory(Categories[3]);
+                UpdateSummary();
+            }));
+
+            tasks.Add(RunCategoryAsync(async () =>
+            {
+                var browser = await BrowserCacheScanner.ScanBrowserCachesAsync(ct, minAge);
+                Categories[4].Items.AddRange(browser);
+                RefreshCategory(Categories[4]);
+                UpdateSummary();
+            }));
+
+            await Task.WhenAll(tasks);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { ErrorMessage = ex.Message; _ws.Progress.ReportError("cleaner", AppPage.Cleaner, "Cleaner scan error", ex.Message, ex.ToString()); }
@@ -211,6 +251,7 @@ public sealed partial class CleanerViewModel : PageViewModelBase
         var brushes = new[]
         {
             Res("SystemAppsBrush", Brushes.CornflowerBlue),
+            Res("WarnBrush", Brushes.Goldenrod),
             Res("AccentBrush", Brushes.LimeGreen),
             Res("UserDataBrush", Brushes.SandyBrown),
             Res("UncategorizedBrush", Brushes.Gray)
@@ -221,31 +262,129 @@ public sealed partial class CleanerViewModel : PageViewModelBase
         for (int i = 0; i < Categories.Count; i++)
         {
             if (Categories[i].IsChecked && Categories[i].TotalBytes > 0)
-                ReadySegments.Add(new(Categories[i].Name, Categories[i].TotalBytes / (double)denom, brushes[i]));
+                ReadySegments.Add(new(Categories[i].Name, Categories[i].TotalBytes / (double)denom, brushes[i % brushes.Length]));
         }
     }
 
     private async Task CleanSelectedAsync()
     {
-        var toDelete = Categories.Where(c => c.IsChecked).SelectMany(c => c.Items).ToList();
-        if (toDelete.Count == 0) { _ws.Toasts.Show("Nothing selected", "Run a scan or check a category first.", "warn"); return; }
-        var total = toDelete.Sum(i => i.Size);
-        var confirm = _ws.PromptCallback?.Invoke(
-            "Move selected items to Recycle Bin?",
-            $"Clean {toDelete.Count:N0} items ({SizeFormatter.Format(total)})?\nFiles go to the Recycle Bin first so you can restore them.",
-            "Cancel", "Clean now", null) ?? "Cancel";
-        if (confirm != "Clean now") return;
+        var candidates = Categories.Where(c => c.IsChecked).SelectMany(c => c.Items).ToList();
+        if (candidates.Count == 0) { _ws.Toasts.Show("Nothing selected", "Run a scan or check a category first.", "warn"); return; }
+
+        var previewItems = candidates.Select(i =>
+        {
+            string reason = "Available";
+            var hasBin = _ws.SafeDelete is not null
+                ? _ws.SafeDelete.IsRecycleBinAvailable(i.FullPath, out reason)
+                : RecycleBinService.SupportsRecycleBin(i.FullPath);
+            return new DeletePreviewItem(i.Name, i.FullPath, i.Size, i.IsFolder, i.Category, hasBin, reason, InitialSelected: true);
+        }).ToList();
+
+        var anyNoBin = previewItems.Any(p => !p.RecycleBinAvailable);
+        var previewRequest = new DeletePreviewRequest(
+            "Preview files to clean",
+            "Uncheck any items you want to keep before deleting. Recoverable items are moved to the Recycle Bin first.",
+            previewItems,
+            AllowItemSelection: true,
+            RequiresPermanentConfirmation: anyNoBin,
+            RecycleBinWarning: anyNoBin ? "One or more selected items are on a volume without a Recycle Bin and would be permanently deleted." : null);
+
+        var previewResult = _ws.DeletePreviewCallback?.Invoke(previewRequest) ?? DeletePreviewResult.Cancelled;
+        if (!previewResult.Confirmed || previewResult.SelectedPaths.Count == 0) return;
+
+        var approvedPaths = previewResult.SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var toDelete = candidates.Where(i => approvedPaths.Contains(i.FullPath)).ToList();
+        if (toDelete.Count == 0) return;
 
         IsLoading = true;
-        _ws.Progress.Report(new OperationProgress("cleaner-del", AppPage.Cleaner, $"Moving {toDelete.Count:N0} items to Recycle Bin…"), force: true);
+        var permanentUsed = previewResult.PermanentConfirmed;
+        using var delCts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
+        _ws.Progress.Report(new OperationProgress("cleaner-del", AppPage.Cleaner, $"Cleaning {toDelete.Count:N0} items…", CancelAction: () => delCts.Cancel()), force: true);
+        var succeededPaths = new List<string>();
+        var cancelled = false;
+        CleanerDeleteResult? res = null;
         try
         {
-            var res = await _cleaner.DeleteAsync(toDelete, permanent: false, CancellationToken.None);
-            foreach (var item in toDelete.Take(200))
-                await _ws.StateStore.LogDeletedAsync(item.FullPath, item.Size, "Cleaner");
-            await _ws.RecordActivityAsync("cleaner", "Cleaner ran", $"Freed {SizeFormatter.Format(res.ReclaimedBytes)} · {res.Deleted:N0} items");
-            _ws.Toasts.Show("Cleaned", $"Moved {res.Deleted:N0} items ({SizeFormatter.Format(res.ReclaimedBytes)}) to Recycle Bin.", res.Failed > 0 ? "warn" : "ok");
-            await ScanAllAsync();
+            res = await _cleaner.DeleteAsync(toDelete, permanent: permanentUsed, delCts.Token);
+            succeededPaths.AddRange(res.SucceededPaths ?? []);
+
+            if (!delCts.IsCancellationRequested && res.RequiresPermanentConfirmation && !permanentUsed)
+            {
+                var remainingSet = succeededPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var remaining = toDelete.Where(i => !remainingSet.Contains(i.FullPath)).ToList();
+                var permPreview = _ws.DeletePreviewCallback?.Invoke(new DeletePreviewRequest(
+                    "Recycle Bin unavailable — Confirm permanent deletion",
+                    "One or more remaining items are on a volume without a Recycle Bin. Permanently delete them? This cannot be undone.",
+                    remaining.Select(i => new DeletePreviewItem(i.Name, i.FullPath, i.Size, i.IsFolder, i.Category, false, "Recycle Bin unavailable", true)).ToList(),
+                    AllowItemSelection: true,
+                    RequiresPermanentConfirmation: true)) ?? DeletePreviewResult.Cancelled;
+
+                if (permPreview.Confirmed && permPreview.PermanentConfirmed && permPreview.SelectedPaths.Count > 0)
+                {
+                    permanentUsed = true;
+                    var permSet = permPreview.SelectedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var permRes = await _cleaner.DeleteAsync(remaining.Where(i => permSet.Contains(i.FullPath)).ToList(), permanent: true, delCts.Token);
+                    succeededPaths.AddRange(permRes.SucceededPaths ?? []);
+                    res = new CleanerDeleteResult(
+                        succeededPaths.Count,
+                        res.Failed + permRes.Failed,
+                        res.ReclaimedBytes + permRes.ReclaimedBytes,
+                        permRes.Error ?? res.Error,
+                        succeededPaths,
+                        (res.FailedItems ?? []).Concat(permRes.FailedItems ?? []).ToList(),
+                        (res.BlockedItems ?? []).Concat(permRes.BlockedItems ?? []).ToList(),
+                        permRes.RequiresPermanentConfirmation);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (delCts.IsCancellationRequested)
+        {
+            cancelled = true;
+        }
+        try
+        {
+            var sizeByPath = toDelete
+                .GroupBy(i => i.FullPath, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
+            if (_ws.FeatureFlags.BatchedDeleteLog)
+            {
+                var logEntries = succeededPaths
+                    .Select(path => new DeletionLogEntry(path, sizeByPath.GetValueOrDefault(path), "Cleaner"));
+                await _ws.StateStore.LogDeletedBatchAsync(logEntries);
+            }
+            else
+            {
+                foreach (var path in succeededPaths.Take(200))
+                    await _ws.StateStore.LogDeletedAsync(path, sizeByPath.GetValueOrDefault(path), "Cleaner");
+            }
+
+            if (succeededPaths.Count > 0)
+            {
+                var succeededSet = succeededPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var category in Categories)
+                {
+                    category.Items.RemoveAll(item => succeededSet.Contains(item.FullPath));
+                    category.TotalBytes = category.Items.Sum(i => i.Size);
+                    category.SizeText = SizeFormatter.Format(category.TotalBytes);
+                }
+                Categories[2].Description = $"{Categories[2].Items.Count:N0} empty folders";
+                UpdateSummary();
+            }
+
+            var blockedCount = res?.BlockedItems?.Count ?? 0;
+            var failedCount = res?.Failed ?? 0;
+            var reclaimedBytes = res?.ReclaimedBytes ?? succeededPaths.Sum(p => sizeByPath.GetValueOrDefault(p));
+            var verb = permanentUsed ? "Deleted" : "Moved";
+            var summary = $"{verb} {succeededPaths.Count:N0} of {toDelete.Count:N0} items ({SizeFormatter.Format(reclaimedBytes)})" +
+                (cancelled ? " · cancelled" : "") +
+                (blockedCount > 0 ? $" · {blockedCount:N0} blocked by safety rules" : "") +
+                (failedCount > 0 ? $" · {failedCount:N0} failed" : "");
+            if (succeededPaths.Count > 0)
+                await _ws.RecordActivityAsync("cleaner", cancelled ? "Cleaner cancelled (partial)" : "Cleaner ran", summary);
+            _ws.Toasts.Show(
+                cancelled ? "Cleaning cancelled" : (succeededPaths.Count > 0 ? "Cleaned" : "Nothing deleted"),
+                summary,
+                (cancelled || failedCount > 0 || blockedCount > 0 || (res?.RequiresPermanentConfirmation ?? false)) ? "warn" : "ok");
             await LoadDeletedAsync();
         }
         finally
@@ -255,7 +394,7 @@ public sealed partial class CleanerViewModel : PageViewModelBase
         }
     }
 
-    private void TriggerReloadDeleted() => _ = LoadDeletedAsync();
+    private void TriggerReloadDeleted() => LoadDeletedAsync().SafeFireAndForget(context: "ReloadDeleted");
 
     private async Task LoadDeletedAsync()
     {

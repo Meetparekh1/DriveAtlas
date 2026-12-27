@@ -564,6 +564,7 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
 
     public override void OnEvictedFromCache()
     {
+        _ws.Messenger.UnregisterAll(this);
         _cachedUserNodes.Clear();
         _cachedAllTopFiles.Clear();
         _cachedSystemNode = null;
@@ -888,9 +889,8 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
                 ShouldRecursePredicate = (ref FileSystemEntry entry) =>
                 {
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-                    var name = entry.FileName;
-                    return !name.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) &&
-                           !name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase);
+                    var name = entry.FileName.ToString();
+                    return !SystemFileFilter.IsWindowsSystemExcludedFolderName(name);
                 }
             };
 
@@ -919,10 +919,7 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
     }
 
     private static bool IsSystemDirectoryName(string name) =>
-        name.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("$WinREAgent", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Recovery", StringComparison.OrdinalIgnoreCase);
+        SystemFileFilter.IsProtectedFolderName(name);
 
     private static bool IsSystemFileName(string name) =>
         name.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase) ||

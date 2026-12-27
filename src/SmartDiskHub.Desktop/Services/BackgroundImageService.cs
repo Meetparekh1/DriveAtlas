@@ -16,9 +16,20 @@ public sealed record BackgroundHeaderInfo(int PixelWidth, int PixelHeight, int E
 /// </summary>
 public static class BackgroundImageService
 {
+    public const string DefaultWallpaperKey = "builtin://default-wallpaper";
+    private const string DefaultWallpaperPackUri = "pack://application:,,,/SmartDiskHub;component/Assets/default-wallpaper.jpg";
     public const long MaxFileSizeBytes = 20L * 1024 * 1024;
     public const int MaxDimensionPx = 12_000;
     public const long MaxMegapixels = 100_000_000L;
+
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<(string FullPath, DateTime LastWriteUtc, int MonitorWidth), BitmapSource> DecodeCache = new();
+    private const int MaxCacheEntries = 4;
+
+    public static void ClearDecodeCache()
+    {
+        lock (CacheLock) DecodeCache.Clear();
+    }
 
     public static string BackgroundsFolder(string dataDirectory) =>
         Path.Combine(dataDirectory, "backgrounds");
@@ -77,16 +88,20 @@ public static class BackgroundImageService
         var dir = BackgroundsFolder(dataDirectory);
         Directory.CreateDirectory(dir);
         var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
-        var dest = Path.Combine(dir, $"current{ext}");
+        // Use a unique filename so WPF / GlassBackdropService ReferenceEquals never reuses a stale image.
+        var dest = Path.Combine(dir, $"current_{DateTime.UtcNow.Ticks}{ext}");
 
-        foreach (var existing in Directory.EnumerateFiles(dir, "current.*"))
+        File.Copy(sourcePath, dest, overwrite: true);
+        try { File.SetLastWriteTimeUtc(dest, DateTime.UtcNow); } catch { }
+
+        foreach (var existing in Directory.EnumerateFiles(dir, "current*.*"))
         {
             if (!string.Equals(existing, dest, StringComparison.OrdinalIgnoreCase))
             {
                 try { File.Delete(existing); } catch { }
             }
         }
-        File.Copy(sourcePath, dest, overwrite: true);
+        ClearDecodeCache();
         return dest;
     }
 
@@ -94,31 +109,89 @@ public static class BackgroundImageService
     {
         var dir = BackgroundsFolder(dataDirectory);
         if (!Directory.Exists(dir)) return;
-        foreach (var file in Directory.EnumerateFiles(dir, "current.*"))
+        foreach (var file in Directory.EnumerateFiles(dir, "current*.*"))
         {
             try { File.Delete(file); } catch { }
         }
+        ClearDecodeCache();
     }
 
     public static BitmapSource? LoadForMonitor(string? path, int monitorPixelWidth)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        if (string.IsNullOrWhiteSpace(path) || string.Equals(path, DefaultWallpaperKey, StringComparison.OrdinalIgnoreCase))
+            return LoadBundledDefault(monitorPixelWidth);
+        if (!File.Exists(path)) return null;
         try
         {
-            var info = ValidateAndInspectHeader(path);
-            int targetDecodeWidth = Math.Clamp(monitorPixelWidth > 0 ? monitorPixelWidth : 1920, 640, 3840);
+            var fullPath = Path.GetFullPath(path);
+            var lastWriteUtc = File.GetLastWriteTimeUtc(fullPath);
+            var normalizedMonitorWidth = Math.Clamp(monitorPixelWidth > 0 ? monitorPixelWidth : 1920, 640, 3840);
+            var cacheKey = (fullPath, lastWriteUtc, normalizedMonitorWidth);
+
+            lock (CacheLock)
+            {
+                if (DecodeCache.TryGetValue(cacheKey, out var cached))
+                    return cached;
+            }
+
+            var info = ValidateAndInspectHeader(fullPath);
+            int targetDecodeWidth = normalizedMonitorWidth;
             if (info.PixelWidth < targetDecodeWidth) targetDecodeWidth = info.PixelWidth;
 
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.CacheOption = BitmapCacheOption.OnLoad;
             bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
             bi.DecodePixelWidth = targetDecodeWidth;
-            bi.UriSource = new Uri(Path.GetFullPath(path), UriKind.Absolute);
+            bi.StreamSource = stream;
             bi.EndInit();
             bi.Freeze();
 
-            return ApplyExifOrientation(bi, info.ExifOrientation);
+            var result = ApplyExifOrientation(bi, info.ExifOrientation);
+            lock (CacheLock)
+            {
+                if (DecodeCache.Count >= MaxCacheEntries)
+                    DecodeCache.Clear();
+                DecodeCache[cacheKey] = result;
+            }
+            return result;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? LoadBundledDefault(int monitorPixelWidth)
+    {
+        try
+        {
+            var normalizedMonitorWidth = Math.Clamp(monitorPixelWidth > 0 ? monitorPixelWidth : 1920, 640, 3840);
+            var cacheKey = (DefaultWallpaperKey, DateTime.MinValue, normalizedMonitorWidth);
+            lock (CacheLock)
+            {
+                if (DecodeCache.TryGetValue(cacheKey, out var cached))
+                    return cached;
+            }
+
+            var uri = new Uri(DefaultWallpaperPackUri, UriKind.Absolute);
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            bi.DecodePixelWidth = normalizedMonitorWidth;
+            bi.UriSource = uri;
+            bi.EndInit();
+            bi.Freeze();
+
+            lock (CacheLock)
+            {
+                if (DecodeCache.Count >= MaxCacheEntries)
+                    DecodeCache.Clear();
+                DecodeCache[cacheKey] = bi;
+            }
+            return bi;
         }
         catch
         {

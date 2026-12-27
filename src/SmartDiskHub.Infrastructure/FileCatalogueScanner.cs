@@ -133,7 +133,7 @@ public sealed class FileCatalogueScanner : IFileCatalogueScanner
                             CatalogueItemKind.Issue,0,child.Modified,"Excluded: folder is on the scan exclusion list.");
                     else if((child.Attributes&Cloud)!=0)
                         yield return new(driveId,volumeKey,relative,folder.Relative,child.Name,extension,
-                            CatalogueItemKind.Issue,child.Size,child.Modified,"Cloud only: saved metadata without downloading content.");
+                            CatalogueItemKind.Issue,child.Size,child.Modified,SystemFileFilter.CloudPlaceholderDisplayText);
                     else if(isFolder && folder.Depth+1<depth && (child.Attributes&FileAttributes.ReparsePoint)==0)
                         pending.Push((Path.Combine(folder.Path,child.Name),relative,child,folder.Depth+1));
                     else
@@ -144,8 +144,7 @@ public sealed class FileCatalogueScanner : IFileCatalogueScanner
             }
         }
     }
-    private static bool IsWindowsExcluded(string name)=>name.Equals("$Recycle.Bin",StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("System Volume Information",StringComparison.OrdinalIgnoreCase);
+    private static bool IsWindowsExcluded(string name)=>SystemFileFilter.IsWindowsSystemExcludedFolderName(name);
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentThread();
     [DllImport("kernel32.dll")]

@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using SmartDiskHub.Application;
+using SmartDiskHub.Domain;
+using SmartDiskHub.Domain.Safety;
 
 namespace SmartDiskHub.Infrastructure;
 
@@ -52,11 +55,27 @@ public sealed record FolderCompareSummary(
     int SkippedCount,
     string? Warning=null);
 
-public sealed record FolderCompareDeleteResult(int Deleted,int Failed,long ReclaimedBytes,string? Error);
+public sealed record FolderCompareDeleteResult(
+    int Deleted,
+    int Failed,
+    long ReclaimedBytes,
+    string? Error,
+    IReadOnlyList<string>? SucceededPaths = null,
+    IReadOnlyList<DeleteFailedItem>? FailedItems = null,
+    IReadOnlyList<DeleteBlockedItem>? BlockedItems = null,
+    bool RequiresPermanentConfirmation = false);
 
 public sealed class FolderComparisonService
 {
     private const int SampleSize=4096;
+    private readonly ISafeDeleteService? _safeDelete;
+    private readonly FeatureFlags _featureFlags;
+
+    public FolderComparisonService(ISafeDeleteService? safeDelete = null, FeatureFlags? featureFlags = null)
+    {
+        _safeDelete = safeDelete;
+        _featureFlags = featureFlags ?? FeatureFlags.Default;
+    }
 
     private sealed record ScannedFile(string FullPath,string RelativePath,string Name,long Size);
 
@@ -307,13 +326,53 @@ public sealed class FolderComparisonService
             firstWarning);
     },cancellationToken);
 
-    public Task<FolderCompareDeleteResult> DeleteFilesAsync(
+    public async Task<FolderCompareDeleteResult> DeleteFilesAsync(
+        IEnumerable<string> paths,
+        bool permanent,
+        CancellationToken cancellationToken)
+    {
+        if (_featureFlags.SafeDeleteService)
+        {
+            if (_safeDelete is null)
+                throw new InvalidOperationException("FeatureFlags.SafeDeleteService is enabled, but no ISafeDeleteService was provided.");
+
+            var distinct = paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var safe = await _safeDelete.DeleteAsync(
+                distinct,
+                DeletionScope.UserConfirmedCompare,
+                new SafeDeleteOptions
+                {
+                    ConfirmPermanentDelete = permanent,
+                    PreferPermanentDelete = permanent,
+                    SafetyContext = new SafetyCheckContext { UserConfirmedItem = true }
+                },
+                cancellationToken);
+
+            var firstError = safe.FailedItems.FirstOrDefault()?.Error ?? safe.BlockedItems.FirstOrDefault()?.Message;
+            return new FolderCompareDeleteResult(
+                safe.SucceededPaths.Count,
+                safe.FailedItems.Count,
+                safe.ReclaimedBytes,
+                firstError,
+                safe.SucceededPaths,
+                safe.FailedItems,
+                safe.BlockedItems,
+                safe.RequiresPermanentConfirmation);
+        }
+
+#pragma warning disable CS0618
+        return await DeleteFilesLegacyAsync(paths, permanent, cancellationToken);
+#pragma warning restore CS0618
+    }
+
+    [Obsolete("Remove after Phase 9 sign-off")]
+    private Task<FolderCompareDeleteResult> DeleteFilesLegacyAsync(
         IEnumerable<string> paths,
         bool permanent,
         CancellationToken cancellationToken)=>Task.Run(()=>
     {
-        var deleted=0;
-        var failed=0;
+        var succeeded = new List<string>();
+        var failedItems = new List<DeleteFailedItem>();
         long reclaimed=0;
         string? firstError=null;
 
@@ -323,7 +382,13 @@ public sealed class FolderComparisonService
             try
             {
                 var full=Path.GetFullPath(raw);
-                if(!File.Exists(full)) { failed++; firstError??=$"File not found: {full}"; continue; }
+                if(!File.Exists(full))
+                {
+                    var notFound=$"File not found: {full}";
+                    failedItems.Add(new DeleteFailedItem(full, notFound));
+                    firstError??=notFound;
+                    continue;
+                }
                 var size=new FileInfo(full).Length;
                 if(permanent)
                     File.Delete(full);
@@ -332,16 +397,16 @@ public sealed class FolderComparisonService
                         full,
                         Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                         Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                deleted++;
+                succeeded.Add(full);
                 reclaimed+=size;
             }
             catch(Exception error) when(error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
             {
-                failed++;
+                failedItems.Add(new DeleteFailedItem(raw, error.Message, error.HResult));
                 firstError??=error.Message;
             }
         }
-        return new FolderCompareDeleteResult(deleted,failed,reclaimed,firstError);
+        return new FolderCompareDeleteResult(succeeded.Count,failedItems.Count,reclaimed,firstError,succeeded,failedItems,[]);
     },cancellationToken);
 
     private static string NormalizeAndValidate(string raw,string label)

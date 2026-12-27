@@ -21,6 +21,29 @@ public static class ContrastEnforcementService
     public const double MinOpacity = 0.40;
     public const double MaxOpacity = 0.90;
     public const double MaxDim = 0.80;
+    public const double DarkBackgroundThreshold = 0.42;
+
+    public static bool IsBackgroundDark(BitmapSource? bmp, Color fallback, Rect? region = null)
+    {
+        var rect = region ?? (bmp is not null
+            ? new Rect(0, 0, bmp.PixelWidth, bmp.PixelHeight)
+            : new Rect(0, 0, 1, 1));
+        var samples = SampleRegionColors(bmp, fallback, rect);
+        if (samples.Count == 0)
+            return RelativeLuminance(fallback) < DarkBackgroundThreshold;
+
+        var lums = samples.Select(RelativeLuminance).OrderBy(x => x).ToArray();
+        double median = lums[lums.Length / 2];
+        return median < DarkBackgroundThreshold;
+    }
+
+    public static double SampleRegionMedianLuminance(BitmapSource? bmp, Color fallback, Rect region)
+    {
+        var samples = SampleRegionColors(bmp, fallback, region);
+        if (samples.Count == 0) return RelativeLuminance(fallback);
+        var lums = samples.Select(RelativeLuminance).OrderBy(x => x).ToArray();
+        return lums[lums.Length / 2];
+    }
 
     public static EffectiveAppearanceResult EffectiveAppearance(
         BitmapSource? backgroundBitmap,
@@ -57,12 +80,12 @@ public static class ContrastEnforcementService
         var textRgb = isDarkTheme ? Color.FromRgb(0xF4, 0xF7, 0xFC) : Color.FromRgb(0x0F, 0x17, 0x2A);
         double textLum = RelativeLuminance(textRgb);
 
-        // Find worst-case 1% brightest & darkest pixels in the sample set
+        // Find 5th and 95th percentile luminance so isolated bright/dark pixels don't skew contrast math.
         var ordered = samples.Select(c => (Color: c, Lum: RelativeLuminance(c)))
             .OrderBy(x => x.Lum)
             .ToArray();
-        int idxLow = 0;
-        int idxHigh = ordered.Length - 1;
+        int idxLow = Math.Clamp((int)Math.Floor((ordered.Length - 1) * 0.05), 0, ordered.Length - 1);
+        int idxHigh = Math.Clamp((int)Math.Ceiling((ordered.Length - 1) * 0.95), 0, ordered.Length - 1);
         var extremeColors = new[] { ordered[idxLow].Color, ordered[idxHigh].Color };
 
         double ComputeWorstContrast(double op, double dm)
@@ -70,7 +93,7 @@ public static class ContrastEnforcementService
             double worst = double.MaxValue;
             foreach (var bg in extremeColors)
             {
-                // Dim overlays black at alpha = dm over bg
+                // Dim overlays black at alpha = dm over bg (only applied in Dark mode).
                 double bgR = bg.R * (1.0 - dm);
                 double bgG = bg.G * (1.0 - dm);
                 double bgB = bg.B * (1.0 - dm);
@@ -101,11 +124,15 @@ public static class ContrastEnforcementService
             contrast = ComputeWorstContrast(opacity, dim);
         }
 
-        // Step 2: if still below 4.5:1 (e.g., bright background in Dark mode), raise dim up to 80%
-        while (contrast < MinWcagContrast && dim < MaxDim - 1e-6)
+        // Step 2: only raise black dim in Dark mode to protect light text on bright backgrounds.
+        // In Light mode, darkening the wallpaper further backfires for dark text; keep dim unchanged.
+        if (isDarkTheme)
         {
-            dim = Math.Min(MaxDim, dim + 0.02);
-            contrast = ComputeWorstContrast(opacity, dim);
+            while (contrast < MinWcagContrast && dim < MaxDim - 1e-6)
+            {
+                dim = Math.Min(MaxDim, dim + 0.02);
+                contrast = ComputeWorstContrast(opacity, dim);
+            }
         }
 
         bool adjusted = Math.Abs(opacity - initialOpacity) > 1e-4 || Math.Abs(dim - initialDim) > 1e-4;

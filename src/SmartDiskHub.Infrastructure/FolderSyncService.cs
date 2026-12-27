@@ -1,5 +1,7 @@
 using System.Text.Json;
 using SmartDiskHub.Application;
+using SmartDiskHub.Domain;
+using SmartDiskHub.Domain.Safety;
 
 namespace SmartDiskHub.Infrastructure;
 
@@ -28,7 +30,11 @@ public sealed record SyncExecutionResult(
     int Deleted,
     int Failed,
     long BytesCopied,
-    string? Error);
+    string? Error,
+    IReadOnlyList<string>? SucceededDeletedPaths = null,
+    IReadOnlyList<DeleteFailedItem>? FailedDeleteItems = null,
+    IReadOnlyList<DeleteBlockedItem>? BlockedDeleteItems = null,
+    bool RequiresPermanentConfirmation = false);
 
 public sealed record SyncPairConfig(
     string Id,
@@ -40,8 +46,12 @@ public sealed record SyncPairConfig(
     string ScheduleInterval,
     DateTimeOffset? LastSyncAt=null);
 
-public sealed class FolderSyncService(ICopyService copyService)
+public sealed class FolderSyncService(
+    ICopyService copyService,
+    ISafeDeleteService? safeDelete = null,
+    FeatureFlags? featureFlags = null)
 {
+    private readonly FeatureFlags _featureFlags = featureFlags ?? FeatureFlags.Default;
     public Task<SyncPlan> BuildPlanAsync(
         string sourceFolder,
         string destinationFolder,
@@ -116,7 +126,9 @@ public sealed class FolderSyncService(ICopyService copyService)
         SyncPlan plan,
         bool verify,
         IProgress<(int Done,int Total,string Current)>? progress,
-        CancellationToken token)
+        CancellationToken token,
+        bool confirmPermanentDelete = false,
+        bool confirmDeleteExtra = false)
     {
         var copied=0;
         var updated=0;
@@ -125,6 +137,11 @@ public sealed class FolderSyncService(ICopyService copyService)
         long bytes=0;
         string? firstError=null;
         var total=plan.Items.Count;
+        var pendingDeletes=new List<SyncPlanItem>();
+        var succeededDeletes=new List<string>();
+        var failedDeletes=new List<DeleteFailedItem>();
+        var blockedDeletes=new List<DeleteBlockedItem>();
+        var requiresPermanentConfirmation=false;
 
         for(var i=0;i<total;i++)
         {
@@ -152,14 +169,7 @@ public sealed class FolderSyncService(ICopyService copyService)
                 }
                 else if(item.Action==SyncActionKind.DeleteExtra)
                 {
-                    if(File.Exists(item.DestinationPath))
-                    {
-                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
-                            item.DestinationPath,
-                            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                        deleted++;
-                    }
+                    pendingDeletes.Add(item);
                 }
             }
             catch(OperationCanceledException) { throw; }
@@ -170,8 +180,95 @@ public sealed class FolderSyncService(ICopyService copyService)
             }
         }
 
+        if(pendingDeletes.Count>0 && !confirmDeleteExtra)
+        {
+            foreach(var item in pendingDeletes)
+            {
+                blockedDeletes.Add(new DeleteBlockedItem(
+                    item.DestinationPath,
+                    SafetyReasonCode.UserConfirmationRequired,
+                    "Extra file deletion skipped because explicit confirmation was not provided for this run."));
+            }
+            firstError??="Extra file deletion skipped because explicit confirmation was not provided for this run.";
+            pendingDeletes.Clear();
+        }
+
+        if(pendingDeletes.Count>0)
+        {
+            if(_featureFlags.SafeDeleteService)
+            {
+                if(safeDelete is null)
+                    throw new InvalidOperationException("FeatureFlags.SafeDeleteService is enabled, but no ISafeDeleteService was provided.");
+
+                var safeRes=await safeDelete.DeleteAsync(
+                    pendingDeletes.Select(x=>x.DestinationPath),
+                    DeletionScope.UserConfirmedSync,
+                    new SafeDeleteOptions
+                    {
+                        ConfirmPermanentDelete=confirmPermanentDelete,
+                        PreferPermanentDelete=false,
+                        SafetyContext=new SafetyCheckContext { UserConfirmedItem=true }
+                    },
+                    token);
+
+                succeededDeletes.AddRange(safeRes.SucceededPaths);
+                failedDeletes.AddRange(safeRes.FailedItems);
+                blockedDeletes.AddRange(safeRes.BlockedItems);
+                requiresPermanentConfirmation=safeRes.RequiresPermanentConfirmation;
+                deleted=safeRes.SucceededPaths.Count;
+                failed+=safeRes.FailedItems.Count;
+                firstError??=safeRes.FailedItems.FirstOrDefault()?.Error ?? safeRes.BlockedItems.FirstOrDefault()?.Message;
+            }
+            else
+            {
+                foreach(var item in pendingDeletes)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+#pragma warning disable CS0618
+                        if(DeleteExtraLegacy(item.DestinationPath))
+                        {
+                            succeededDeletes.Add(item.DestinationPath);
+                            deleted++;
+                        }
+#pragma warning restore CS0618
+                    }
+                    catch(OperationCanceledException) { throw; }
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                    {
+                        failed++;
+                        var err=$"{item.RelativePath}: {ex.Message}";
+                        failedDeletes.Add(new DeleteFailedItem(item.DestinationPath, err, ex.HResult));
+                        firstError??=err;
+                    }
+                }
+            }
+        }
+
         progress?.Report((total,total,"Done"));
-        return new SyncExecutionResult(copied,updated,deleted,failed,bytes,firstError);
+        return new SyncExecutionResult(
+            copied,
+            updated,
+            deleted,
+            failed,
+            bytes,
+            firstError,
+            succeededDeletes,
+            failedDeletes,
+            blockedDeletes,
+            requiresPermanentConfirmation);
+    }
+
+    [Obsolete("Remove after Phase 9 sign-off")]
+    private static bool DeleteExtraLegacy(string destinationPath)
+    {
+        if(!File.Exists(destinationPath)) return false;
+        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
+            destinationPath,
+            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+        return true;
     }
 
     public static IReadOnlyList<SyncPairConfig> LoadPairs(string filePath)

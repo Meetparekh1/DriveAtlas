@@ -63,9 +63,18 @@ public sealed partial class ThemeLabViewModel : PageViewModelBase
         TopBarActions.Add(new("Replay motion", "IconPlay", ReplayMotionCommand));
         TopBarActions.Add(new("Back", "IconChevronLeft", CloseLabCommand));
 
-        GlassBackdropService.Instance.BackdropUpdated += () =>
-            System.Windows.Application.Current?.Dispatcher.InvokeAsync(RefreshDiagnostics);
+        GlassBackdropService.Instance.BackdropUpdated += OnBackdropUpdated;
         _ws.Messenger.Register<ThemeLabViewModel, SettingsChangedMessage>(this, (r, _) => r.RefreshDiagnostics());
+    }
+
+    private void OnBackdropUpdated() =>
+        System.Windows.Application.Current?.Dispatcher.InvokeAsync(RefreshDiagnostics);
+
+    public override void OnEvictedFromCache()
+    {
+        GlassBackdropService.Instance.BackdropUpdated -= OnBackdropUpdated;
+        _ws.Messenger.UnregisterAll(this);
+        base.OnEvictedFromCache();
     }
 
     private bool _suppressForcePreviewCallback;

@@ -13,7 +13,7 @@ namespace SmartDiskHub.Desktop.ViewModels;
 public sealed partial class CompareViewModel : PageViewModelBase
 {
     private readonly AppWorkspace _ws;
-    private readonly FolderComparisonService _comparisonService = new();
+    private readonly FolderComparisonService _comparisonService;
     private readonly List<FolderCompareItemViewModel> _allCompareItems = [];
     private CancellationTokenSource? _compareCts;
     private long _compareDuplicateBytes;
@@ -51,6 +51,7 @@ public sealed partial class CompareViewModel : PageViewModelBase
     public CompareViewModel(AppWorkspace ws)
     {
         _ws = ws;
+        _comparisonService = new FolderComparisonService(ws.SafeDelete, ws.FeatureFlags);
         BackToDuplicatesCommand = new RelayCommand(() => _ws.Navigation.Navigate(AppPage.Duplicates));
         BrowseFolderACommand = new RelayCommand(() =>
         {
@@ -154,35 +155,129 @@ public sealed partial class CompareViewModel : PageViewModelBase
             _ws.Toasts.Show("No files selected", $"Check items that exist in Folder {side}.", "warn");
             return;
         }
-        var total = selected.Sum(x => (fromB ? x.Source.SizeB : x.Source.SizeA) ?? 0);
-        var confirm = _ws.PromptCallback?.Invoke(
-            $"Move checked files in Folder {side}?",
-            $"Move {selected.Count:N0} file(s) ({SizeFormatter.Format(total)}) to the Recycle Bin?",
-            "Cancel", "Move to Recycle Bin", null) ?? "Cancel";
-        if (confirm != "Move to Recycle Bin") return;
 
-        var targets = selected.Select(x => (fromB ? x.FullPathB : x.FullPathA)!).ToArray();
+        var previewItems = selected.Select(x =>
+        {
+            var path = (fromB ? x.FullPathB : x.FullPathA)!;
+            var size = (fromB ? x.Source.SizeB : x.Source.SizeA) ?? 0;
+            string reason = "Available";
+            var hasBin = _ws.SafeDelete is not null
+                ? _ws.SafeDelete.IsRecycleBinAvailable(path, out reason)
+                : RecycleBinService.SupportsRecycleBin(path);
+            return new SmartDiskHub.Desktop.Controls.DeletePreviewItem(
+                x.Source.DisplayName,
+                path,
+                size,
+                IsFolder: false,
+                Category: $"Folder {side}",
+                RecycleBinAvailable: hasBin,
+                RecycleBinReason: reason,
+                InitialSelected: true);
+        }).ToList();
+
+        var anyNoBin = previewItems.Any(p => !p.RecycleBinAvailable);
+        var previewRes = _ws.DeletePreviewCallback?.Invoke(new SmartDiskHub.Desktop.Controls.DeletePreviewRequest(
+            $"Preview files to delete from Folder {side}",
+            "Review the files below before deleting. Recoverable items are moved to the Recycle Bin first.",
+            previewItems,
+            AllowItemSelection: true,
+            RequiresPermanentConfirmation: anyNoBin,
+            RecycleBinWarning: anyNoBin ? $"One or more selected files in Folder {side} are on a volume without a Recycle Bin and would be permanently deleted." : null))
+            ?? SmartDiskHub.Desktop.Controls.DeletePreviewResult.Cancelled;
+
+        if (!previewRes.Confirmed || previewRes.SelectedPaths.Count == 0) return;
+
+        var targets = previewRes.SelectedPaths.ToArray();
+        var permanentUsed = previewRes.PermanentConfirmed;
         CompareBusy = true;
+        using var delCts = CancellationTokenSource.CreateLinkedTokenSource(_ws.Catalogue.LifetimeToken);
+        var succeededPaths = new List<string>();
+        var cancelled = false;
+        FolderCompareDeleteResult? res = null;
         try
         {
-            var res = await _comparisonService.DeleteFilesAsync(targets, permanent: false, _ws.Catalogue.LifetimeToken);
+            res = await _comparisonService.DeleteFilesAsync(targets, permanent: permanentUsed, delCts.Token);
+            succeededPaths.AddRange(res.SucceededPaths ?? []);
+
+            if (!delCts.IsCancellationRequested && res.RequiresPermanentConfirmation && !permanentUsed)
+            {
+                var doneSet = succeededPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var remaining = targets.Where(t => !doneSet.Contains(t)).ToArray();
+                var remItems = previewItems
+                    .Where(p => !doneSet.Contains(p.FullPath) && remaining.Contains(p.FullPath, StringComparer.OrdinalIgnoreCase))
+                    .Select(p => p with { RecycleBinAvailable = false, RecycleBinReason = "Recycle Bin unavailable" })
+                    .ToList();
+
+                var permPreview = _ws.DeletePreviewCallback?.Invoke(new SmartDiskHub.Desktop.Controls.DeletePreviewRequest(
+                    $"Recycle Bin unavailable — Delete permanently from Folder {side}?",
+                    $"One or more remaining files in Folder {side} are on a volume without a Recycle Bin. This cannot be undone.",
+                    remItems,
+                    AllowItemSelection: true,
+                    RequiresPermanentConfirmation: true))
+                    ?? SmartDiskHub.Desktop.Controls.DeletePreviewResult.Cancelled;
+
+                if (permPreview.Confirmed && permPreview.PermanentConfirmed && permPreview.SelectedPaths.Count > 0)
+                {
+                    permanentUsed = true;
+                    var permRes = await _comparisonService.DeleteFilesAsync(permPreview.SelectedPaths, permanent: true, delCts.Token);
+                    succeededPaths.AddRange(permRes.SucceededPaths ?? []);
+                    res = new FolderCompareDeleteResult(
+                        succeededPaths.Count,
+                        res.Failed + permRes.Failed,
+                        res.ReclaimedBytes + permRes.ReclaimedBytes,
+                        permRes.Error ?? res.Error,
+                        succeededPaths,
+                        (res.FailedItems ?? []).Concat(permRes.FailedItems ?? []).ToList(),
+                        (res.BlockedItems ?? []).Concat(permRes.BlockedItems ?? []).ToList(),
+                        permRes.RequiresPermanentConfirmation);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (delCts.IsCancellationRequested)
+        {
+            cancelled = true;
+        }
+        try
+        {
+            var succeededSet = succeededPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var item in _allCompareItems.ToArray())
             {
                 var p = fromB ? item.FullPathB : item.FullPathA;
-                if (!string.IsNullOrWhiteSpace(p) && !File.Exists(p)) _allCompareItems.Remove(item);
+                if (!string.IsNullOrWhiteSpace(p) && succeededSet.Contains(p)) _allCompareItems.Remove(item);
             }
             _compareDuplicateBytes = _allCompareItems.Where(x => x.Kind == FolderCompareMatchKind.Duplicate).Sum(x => x.Source.SizeB ?? x.Source.SizeA ?? 0);
             ApplyCompareFilter();
 
+            var sizeByPath = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in selected)
             {
                 var path = fromB ? item.FullPathB : item.FullPathA;
                 var sz = (fromB ? item.Source.SizeB : item.Source.SizeA) ?? 0;
-                if (!string.IsNullOrWhiteSpace(path))
-                    await _ws.StateStore.LogDeletedAsync(path, sz, "Compare");
+                if (!string.IsNullOrWhiteSpace(path)) sizeByPath[path] = sz;
             }
+            if (_ws.FeatureFlags.BatchedDeleteLog)
+            {
+                var logEntries = succeededPaths
+                    .Select(path => new DeletionLogEntry(path, sizeByPath.GetValueOrDefault(path), "Compare"));
+                await _ws.StateStore.LogDeletedBatchAsync(logEntries);
+            }
+            else
+            {
+                foreach (var path in succeededPaths)
+                    await _ws.StateStore.LogDeletedAsync(path, sizeByPath.GetValueOrDefault(path), "Compare");
+            }
+
+            var blockedCount = res?.BlockedItems?.Count ?? 0;
+            var failedCount = res?.Failed ?? 0;
             _ws.Messenger.Send(new DeletedItemsChangedMessage());
-            _ws.Toasts.Show("Moved to Recycle Bin", $"{res.Deleted:N0} file(s) from Folder {side}.", res.Failed > 0 ? "warn" : "ok");
+            var summary = $"{succeededPaths.Count:N0} of {targets.Length:N0} file(s) from Folder {side}" +
+                (cancelled ? " · cancelled" : "") +
+                (blockedCount > 0 ? $" · {blockedCount:N0} blocked" : "") +
+                (failedCount > 0 ? $" · {failedCount:N0} failed" : "");
+            _ws.Toasts.Show(
+                cancelled ? "Delete cancelled" : (succeededPaths.Count > 0 ? (permanentUsed ? "Deleted permanently" : "Moved to Recycle Bin") : "Nothing deleted"),
+                summary,
+                (cancelled || failedCount > 0 || blockedCount > 0 || (res?.RequiresPermanentConfirmation ?? false)) ? "warn" : "ok");
         }
         finally { CompareBusy = false; }
     }

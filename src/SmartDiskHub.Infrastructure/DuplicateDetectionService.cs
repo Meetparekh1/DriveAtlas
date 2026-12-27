@@ -10,9 +10,14 @@ using SmartDiskHub.Domain;
 namespace SmartDiskHub.Infrastructure;
 
 /// <summary>Progressively screens same-size files and hashes all bytes only in Full mode.</summary>
-public sealed class DuplicateDetectionService(ICatalogueRepository repository,string databasePath,ScanBudget? budget=null) : IDuplicateDetectionService
+public sealed class DuplicateDetectionService(
+    ICatalogueRepository repository,
+    string databasePath,
+    ScanBudget? budget=null,
+    FeatureFlags? featureFlags=null) : IDuplicateDetectionService
 {
     private readonly string _databasePath=Path.GetFullPath(databasePath);
+    private readonly FeatureFlags _featureFlags=featureFlags??FeatureFlags.Default;
 
     public Task<IReadOnlyList<DuplicateGroup>> FindCandidatesAsync(IReadOnlyDictionary<(string DriveId,string VolumeKey),string> volumes,IProgress<DuplicateScanProgress>? progress,CancellationToken token,DuplicateScanOptions? options=null)
         =>ScanAsync(volumes,progress,token,(options??new()) with { Mode=DuplicateMode.Quick });
@@ -24,9 +29,93 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
 
     public async Task<IReadOnlyList<DuplicateGroup>> ScanAsync(IReadOnlyDictionary<(string DriveId,string VolumeKey),string> onlineVolumes,IProgress<DuplicateScanProgress>? progress,CancellationToken token,DuplicateScanOptions options)
     {
+        if(options.Mode==DuplicateMode.Instant)
+            return await LoadInstantGroupsAsync(onlineVolumes,options,progress,token).ConfigureAwait(false);
         var groups=await LoadSizeGroupsAsync(onlineVolumes,options,token).ConfigureAwait(false);
         return await Task.Run(()=>RunAsync(groups,options,progress,token,false),token).ConfigureAwait(false);
     }
+
+    private Task<IReadOnlyList<DuplicateGroup>> LoadInstantGroupsAsync(
+        IReadOnlyDictionary<(string DriveId,string VolumeKey),string> onlineVolumes,
+        DuplicateScanOptions options,
+        IProgress<DuplicateScanProgress>? progress,
+        CancellationToken token) => Task.Run<IReadOnlyList<DuplicateGroup>>(() =>
+    {
+        token.ThrowIfCancellationRequested();
+        progress?.Report(new(DuplicateScanStage.Sampling,0,0,"",0,Quick,null));
+        using var connection=OpenRead();
+        if(token.CanBeCanceled)
+            SQLitePCL.raw.sqlite3_progress_handler(connection.Handle,4096,static state=>((CancellationToken)state).IsCancellationRequested?1:0,token);
+
+        using var command=connection.CreateCommand();
+        command.CommandText="""
+            WITH selected(drive_id,volume_key) AS (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each($online)
+            ), latest AS (
+                SELECT dv.drive_id,dv.volume_key,dv.relative_path,dv.size,dv.modified_at,dv.sample_hash,dv.level,dv.sha256,
+                       ROW_NUMBER() OVER (PARTITION BY dv.drive_id,dv.volume_key,dv.relative_path ORDER BY dv.level DESC) AS rn
+                FROM selected s
+                JOIN duplicate_verification dv
+                  ON dv.drive_id=s.drive_id AND dv.volume_key=s.volume_key
+                WHERE dv.size >= $minimum AND dv.sample_hash IS NOT NULL AND dv.sample_hash <> ''
+            ), deduped AS (
+                SELECT drive_id,volume_key,relative_path,size,modified_at,sample_hash,level,sha256
+                FROM latest WHERE rn=1
+            ), dup_keys AS (
+                SELECT size,sample_hash
+                FROM deduped
+                GROUP BY size,sample_hash
+                HAVING COUNT(*)>1 AND ($crossDrive=0 OR MIN(drive_id)<>MAX(drive_id))
+            )
+            SELECT d.drive_id,d.volume_key,d.relative_path,d.size,d.modified_at,d.sample_hash,d.level,d.sha256
+            FROM deduped d
+            JOIN dup_keys k ON k.size=d.size AND k.sample_hash=d.sample_hash
+            ORDER BY d.size DESC, d.sample_hash;
+            """;
+        command.Parameters.AddWithValue("$online",JsonSerializer.Serialize(onlineVolumes.Keys.Select(key=>new[]{key.DriveId,key.VolumeKey})));
+        command.Parameters.AddWithValue("$minimum",Math.Max(0,options.MinimumSize));
+        command.Parameters.AddWithValue("$crossDrive",options.CrossDriveOnly?1:0);
+
+        using var reader=command.ExecuteReader();
+        var buckets=new Dictionary<(long Size,string Hash),List<DuplicateFile>>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var drive=reader.GetString(0);
+            var volume=reader.GetString(1);
+            if(!onlineVolumes.TryGetValue((drive,volume),out var mount))continue;
+            var relativePath=reader.GetString(2);
+            if(!IsCataloguePath(relativePath))continue;
+            var name=Path.GetFileName(relativePath);
+            if(!options.IncludeSystemAndHidden && SystemFileFilter.IsExcludedEntry(name,relativePath,CatalogueItemKind.File))continue;
+            var fullPath=Path.Combine(mount,relativePath.Replace('/',Path.DirectorySeparatorChar));
+            if(options.IncludeFolders is { Count: > 0 } inc && !inc.Any(f => fullPath.StartsWith(f, StringComparison.OrdinalIgnoreCase)))continue;
+            if(options.ExcludeFolders is { Count: > 0 } exc && exc.Any(f => fullPath.StartsWith(f, StringComparison.OrdinalIgnoreCase)))continue;
+
+            var fileSize=reader.GetInt64(3);
+            var modifiedTicks=reader.GetInt64(4);
+            var sampleHash=reader.GetString(5);
+            var level=reader.GetInt32(6);
+            var sha256=reader.IsDBNull(7)?null:reader.GetString(7);
+            var file=new DuplicateFile(drive,volume,relativePath,name,fileSize,mount,level==Full?sha256:null,true,null,true,modifiedTicks);
+            var key=(fileSize,sampleHash);
+            if(!buckets.TryGetValue(key,out var list))buckets[key]=list=[];
+            list.Add(file);
+        }
+
+        var results=new List<DuplicateGroup>(buckets.Count);
+        foreach(var list in buckets.Values)
+        {
+            if(list.Count<2)continue;
+            if(options.CrossDriveOnly && list.All(f=>f.DriveId==list[0].DriveId))continue;
+            results.Add(new DuplicateGroup(list[0].Size,list,false,DuplicateMode.Instant,true));
+        }
+
+        results.Sort((a,b)=>(b.Size*(b.Files.Count-1)).CompareTo(a.Size*(a.Files.Count-1)));
+        budget?.Cache(true);
+        progress?.Report(new(DuplicateScanStage.Sampling,results.Count,results.Count,"",0,Quick,null));
+        return results;
+    },token);
 
     private const int Quick = 4, Balanced = 5, Full = 6;
     private sealed class Bucket(List<DuplicateFile> files)
@@ -59,7 +148,7 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
             _=>[Quick,Balanced,Full]
         };
         var result=new List<DuplicateGroup>();
-        var stamps=new Dictionary<DuplicateFile,long>();
+        var stamps=new Dictionary<(string DriveId,string VolumeKey,string RelativePath),long>();
         long skipped=0;
         using var connection=OpenRead();
         using var lookup=connection.CreateCommand();
@@ -175,7 +264,8 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
                                     if(!info.Exists || info.Length!=file.Size || (info.Attributes&NoContent)!=0)return;
                                     if(!options.IncludeSystemAndHidden && (info.Attributes & (FileAttributes.System | FileAttributes.Hidden)) != 0)return;
                                     var stamp=info.LastWriteTimeUtc.Ticks;
-                                    if(stamps.TryGetValue(file,out var previous)&&previous!=stamp)return;
+                                    var stampKey=(file.DriveId,file.VolumeKey,file.RelativePath);
+                                    if(stamps.TryGetValue(stampKey,out var previous)&&previous!=stamp)return;
                                     item.Stamp=stamp;
 
                                     using var handle=OpenHandle(name,file.Size,level==Quick);
@@ -203,13 +293,14 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
                                     }
 
                                     budget?.Cache(false);
+                                    var driveMaxBps = ResolveHashingCapBytesPerSecond(options, file.DriveId);
                                     var hash=level switch
                                     {
                                         Quick=>await ReadQuickAsync(handle,file.Size,ct),
                                         Balanced=>file.Size<=1_048_576
-                                            ? await FullHashAsync(handle,options.ReadBufferBytes,ct)
+                                            ? await FullHashAsync(handle,options.ReadBufferBytes,ct,driveMaxBps)
                                             : await SampleAsync(handle,file.Size,65536,16,ct),
-                                        _=>await FullHashAsync(handle,options.ReadBufferBytes,ct)
+                                        _=>await FullHashAsync(handle,options.ReadBufferBytes,ct,driveMaxBps)
                                     };
                                     if(RandomAccess.GetLength(handle)!=file.Size||File.GetLastWriteTimeUtc(handle).Ticks!=stamp)return;
                                     item.Hash=hash;
@@ -232,7 +323,7 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
                                     if(item.VolumeSerial!=0 && item.CacheKey is not null)
                                         idCache.Add((item.VolumeSerial,item.CacheKey,file.Size,item.Stamp,hash));
                                 }
-                                if(!final)stamps[file]=item.Stamp;
+                                if(!final)stamps[(file.DriveId,file.VolumeKey,file.RelativePath)]=item.Stamp;
                                 if(!b.Matches.TryGetValue(hash,out var matches))b.Matches[hash]=matches=[];
                                 var updated = file with { Sha256 = level==Full ? hash : file.Sha256, FromCache = item.FromCache, LastWriteUtcTicks = item.Stamp };
                                 matches.Add(updated);
@@ -241,9 +332,7 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
                             else skipped++;
                             if(--b.Remaining==0 && !options.WarmIndex)
                             {
-                                // A missing fingerprint could match any member of the size bucket.
-                                if(b.Missing)Emit(b.Files);
-                                else foreach(var matches in b.Matches.Values)Emit(matches);
+                                foreach(var matches in b.Matches.Values)Emit(matches);
                                 b.Matches.Clear();
                             }
                         }
@@ -308,15 +397,6 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
             var fullPath=Path.Combine(mount,relativePath.Replace('/',Path.DirectorySeparatorChar));
             if(options.IncludeFolders is { Count: > 0 } inc && !inc.Any(f => fullPath.StartsWith(f, StringComparison.OrdinalIgnoreCase)))continue;
             if(options.ExcludeFolders is { Count: > 0 } exc && exc.Any(f => fullPath.StartsWith(f, StringComparison.OrdinalIgnoreCase)))continue;
-            try
-            {
-                if(File.Exists(fullPath))
-                {
-                    var attrs = File.GetAttributes(fullPath);
-                    if(!options.IncludeSystemAndHidden && (attrs & (FileAttributes.System | FileAttributes.Hidden)) != 0)continue;
-                }
-            }
-            catch { }
             var file=new DuplicateFile(drive,volume,relativePath,name,reader.GetInt64(4),
                 mount,null,true,reader.IsDBNull(5)?null:reader.GetInt64(5));
             if(!groups.TryGetValue(file.Size,out var group))groups[file.Size]=group=[];
@@ -381,7 +461,7 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
 
     private static SafeFileHandle OpenHandle(string path,long size,bool prefix)
     {
-        var handle=File.OpenHandle(path,FileMode.Open,FileAccess.Read,FileShare.Read,prefix?FileOptions.None:FileOptions.Asynchronous|FileOptions.RandomAccess);
+        var handle=File.OpenHandle(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,prefix?FileOptions.None:FileOptions.Asynchronous|FileOptions.RandomAccess);
         if(RandomAccess.GetLength(handle)!=size){handle.Dispose();throw new IOException("The file size changed after indexing.");}return handle;
     }
     private static long[] Offsets(long size,int block,int count)
@@ -408,13 +488,25 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }
-    private async Task<string> FullHashAsync(SafeFileHandle handle, int readBufferBytes, CancellationToken token)
+    private int ResolveHashingCapBytesPerSecond(DuplicateScanOptions options, string driveId)
+    {
+        if (!_featureFlags.HashingIoCap || !options.LimitHashingReadSpeed) return 0;
+        if (options.MaxHashingBytesPerSecondByDrive is not null &&
+            options.MaxHashingBytesPerSecondByDrive.TryGetValue(driveId, out var driveBps) &&
+            driveBps > 0)
+            return driveBps;
+        return options.MaxHashingBytesPerSecond > 0 ? options.MaxHashingBytesPerSecond : 0;
+    }
+
+    private async Task<string> FullHashAsync(SafeFileHandle handle, int readBufferBytes, CancellationToken token, int maxBytesPerSecond = 0)
     {
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var length=RandomAccess.GetLength(handle);
         var chunkSize=(int)Math.Clamp(readBufferBytes, 4096, Math.Max(4096, length));
         var buffer=ArrayPool<byte>.Shared.Rent(chunkSize);
         long offset=0;
+        var capActive = maxBytesPerSecond > 0;
+        var sw = capActive ? Stopwatch.StartNew() : null;
         try
         {
             while(offset<length)
@@ -427,6 +519,13 @@ public sealed class DuplicateDetectionService(ICatalogueRepository repository,st
                 budget?.CountRead(read);
                 hash.AppendData(buffer,0,read);
                 offset+=read;
+                if(capActive && sw is not null && offset<length)
+                {
+                    var expectedMs = (offset * 1000.0) / maxBytesPerSecond;
+                    var delayMs = expectedMs - sw.Elapsed.TotalMilliseconds;
+                    if(delayMs >= 4.0)
+                        await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(delayMs, 1000.0)), token).ConfigureAwait(false);
+                }
             }
             return Convert.ToHexString(hash.GetHashAndReset());
         }

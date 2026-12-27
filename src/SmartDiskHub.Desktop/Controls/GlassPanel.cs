@@ -191,10 +191,15 @@ public sealed class GlassPanel : Border
 
     private Brush ResolveTintBrush(bool isDark, bool isSidebar)
     {
-        var key = isSidebar ? "GlassSidebarTintBrush" : "GlassTintBrush";
-        if (TryFindResource(key) is Brush b) return b;
-        var alpha = isDark ? (byte)(isSidebar ? 0x09 : 0x0A) : (byte)(isSidebar ? 0x38 : 0x42);
-        return new SolidColorBrush(Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF));
+        var effectiveOp = GlassBackdropService.Instance.EffectiveCardOpacity;
+        var scaledOp = isSidebar ? effectiveOp * 0.90 : effectiveOp;
+        byte alpha = (byte)Math.Clamp(Math.Round(scaledOp * (isDark ? 0.28 : 0.65) * 255.0), 0x09, 0xCC);
+        var color = isDark
+            ? Color.FromArgb(alpha, 0x12, 0x16, 0x22)
+            : Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
     }
 
     private Brush ResolveFallbackBrush(bool isDark, bool isSidebar)

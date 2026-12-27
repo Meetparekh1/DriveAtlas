@@ -104,7 +104,9 @@ public sealed class Part6BetaReadinessTests : IDisposable
         var report = await StartupRecoveryService.RunStartupChecksAsync(catDb, hubDb, stateDir, stateStore, null, null);
 
         Assert.True(report.HadUncleanShutdown);
-        Assert.True(report.CatalogueRebuilt);
+        Assert.NotNull(report.CatalogueBackupPath);
+        Assert.True(File.Exists(report.CatalogueBackupPath));
+        Assert.True(File.Exists(catDb)); // Non-destructive recovery never deletes catalogue.db
         Assert.True(report.HubStateCorrupt);
         Assert.NotNull(report.HubStateBackupPath);
         Assert.True(File.Exists(report.HubStateBackupPath));

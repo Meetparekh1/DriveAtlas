@@ -4,6 +4,7 @@
   <Color x:Key="BgColor">#090A0D</Color>
   <Color x:Key="SurfaceColor">#0AFFFFFF</Color>      <!-- rgba(255,255,255,0.04) -->
   <Color x:Key="Surface2Color">#14FFFFFF</Color>     <!-- rgba(255,255,255,0.08) -->
+  <Color x:Key="SurfaceMutedColor">#12FFFFFF</Color>
   <Color x:Key="LineColor">#14FFFFFF</Color>         <!-- rgba(255,255,255,0.08) -->
   <Color x:Key="Line2Color">#24FFFFFF</Color>        <!-- rgba(255,255,255,0.14) -->
   <Color x:Key="TextColor">#F2F3F5</Color>           <!-- Near-white primary -->
@@ -11,7 +12,7 @@
   <Color x:Key="TextMuteColor">#80F2F3F5</Color>     <!-- Readable muted -->
 
   <!-- Accent: soft blue #7AA2FF; Primary button is solid near-white with dark text -->
-  <Color x:Key="AccentColor">#F2F3F5</Color>
+  <Color x:Key="AccentColor">#7AA2FF</Color>
   <Color x:Key="AccentSoftColor">#1F7AA2FF</Color>   <!-- rgba(122,162,255,0.12) -->
   <Color x:Key="AccentBorderColor">#4D7AA2FF</Color> <!-- rgba(122,162,255,0.30) -->
   <Color x:Key="OnAccentColor">#0B0C10</Color>
@@ -19,6 +20,8 @@
   <!-- Data colours -->
   <Color x:Key="SystemAppsColor">#8B97FF</Color>
   <Color x:Key="UserDataColor">#F3A95B</Color>
+  <Color x:Key="SuccessColor">#4DE0A5</Color>
+  <Color x:Key="WarnColor">#F3A95B</Color>
   <Color x:Key="DangerColor">#F0706A</Color>
   <Color x:Key="UncategorizedColor">#8E95A3</Color>
 
@@ -28,10 +31,13 @@
   <SolidColorBrush x:Key="TitleBarTextBrush" Color="#E8EAF0"/>
   <SolidColorBrush x:Key="SidebarBrush" Color="#09FFFFFF"/>       <!-- rgba(255,255,255,0.035) -->
   <SolidColorBrush x:Key="MainBgBrush" Color="Transparent"/>
+  <SolidColorBrush x:Key="PageHeaderTextBrush" Color="{StaticResource TextColor}"/>
+  <SolidColorBrush x:Key="PageHeaderDimBrush" Color="{StaticResource TextDimColor}"/>
   <SolidColorBrush x:Key="ChromeDividerBrush" Color="Transparent"/>
 
-  <SolidColorBrush x:Key="SurfaceBrush" Color="#0AFFFFFF"/>       <!-- 4% white glass tint -->
-  <SolidColorBrush x:Key="Surface2Brush" Color="#14FFFFFF"/>      <!-- 8% white inner tile -->
+  <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>       <!-- 4% white glass tint -->
+  <SolidColorBrush x:Key="Surface2Brush" Color="{StaticResource Surface2Color}"/>      <!-- 8% white inner tile -->
+  <SolidColorBrush x:Key="SurfaceMutedBrush" Color="{StaticResource SurfaceMutedColor}"/>
   <SolidColorBrush x:Key="PopupSurfaceBrush" Color="#141720"/>  <!-- Opaque popup/tooltip/menu -->
   <SolidColorBrush x:Key="GlassTintBrush" Color="#0AFFFFFF"/>
   <SolidColorBrush x:Key="GlassSidebarTintBrush" Color="#09FFFFFF"/>
@@ -46,20 +52,22 @@
   <SolidColorBrush x:Key="TextDimBrush" Color="#B8F2F3F5"/>
   <SolidColorBrush x:Key="TextMuteBrush" Color="#88F2F3F5"/>
 
-  <SolidColorBrush x:Key="AccentBrush" Color="#7AA2FF"/>
-  <SolidColorBrush x:Key="AccentSoftBrush" Color="#1F7AA2FF"/>
-  <SolidColorBrush x:Key="AccentBorderBrush" Color="#4D7AA2FF"/>
-  <SolidColorBrush x:Key="OnAccentBrush" Color="#0B0C10"/>
+  <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
+  <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}"/>
+  <SolidColorBrush x:Key="AccentBorderBrush" Color="{StaticResource AccentBorderColor}"/>
+  <SolidColorBrush x:Key="OnAccentBrush" Color="{StaticResource OnAccentColor}"/>
 
   <!-- Primary button override brushes for Glass Dark (near-white pill + dark ink) -->
   <SolidColorBrush x:Key="PrimaryBtnBgBrush" Color="#EBF2F3F5"/>
   <SolidColorBrush x:Key="PrimaryBtnBorderBrush" Color="#FFFFFF"/>
   <SolidColorBrush x:Key="PrimaryBtnFgBrush" Color="#0B0C10"/>
 
-  <SolidColorBrush x:Key="SystemAppsBrush" Color="#8B97FF"/>
-  <SolidColorBrush x:Key="UserDataBrush" Color="#F3A95B"/>
-  <SolidColorBrush x:Key="DangerBrush" Color="#F0706A"/>
-  <SolidColorBrush x:Key="UncategorizedBrush" Color="#8E95A3"/>
+  <SolidColorBrush x:Key="SystemAppsBrush" Color="{StaticResource SystemAppsColor}"/>
+  <SolidColorBrush x:Key="UserDataBrush" Color="{StaticResource UserDataColor}"/>
+  <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
+  <SolidColorBrush x:Key="WarnBrush" Color="{StaticResource WarnColor}"/>
+  <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}"/>
+  <SolidColorBrush x:Key="UncategorizedBrush" Color="{StaticResource UncategorizedColor}"/>
 
   <SolidColorBrush x:Key="WarnSoftBrush" Color="#1FF3A95B"/>
   <SolidColorBrush x:Key="WarnBorderBrush" Color="#4DF3A95B"/>

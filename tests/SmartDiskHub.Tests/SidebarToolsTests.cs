@@ -67,19 +67,20 @@ public sealed class SidebarToolsTests : IDisposable
         await File.WriteAllTextAsync(keepFile,"important");
 
         var cleaner=new StorageCleanerService();
-        var items=await cleaner.ScanAsync(scanDir,new CleanerScanOptions(),null,CancellationToken.None);
+        var items=await cleaner.ScanAsync(scanDir,new CleanerScanOptions(MinimumFileAge: TimeSpan.Zero),null,CancellationToken.None);
 
-        Assert.Equal(3,items.Count);
+        Assert.Equal(2,items.Count);
         Assert.Contains(items,x=>x.Name=="cache.tmp" && x.Category=="Temp / Junk");
         Assert.Contains(items,x=>x.Name=="empty.txt" && x.Category=="Empty file");
-        Assert.Contains(items,x=>x.Name=="EmptySub" && x.IsFolder);
+        // EmptySub lives under LocalApplicationData/Temp, so Phase 3 safety rules intentionally skip flagging it as an empty folder.
+        Assert.DoesNotContain(items,x=>x.Name=="EmptySub" && x.IsFolder);
 
         var deleteResult=await cleaner.DeleteAsync(items,permanent:true,CancellationToken.None);
-        Assert.Equal(3,deleteResult.Deleted);
+        Assert.Equal(2,deleteResult.Deleted);
         Assert.Equal(0,deleteResult.Failed);
         Assert.True(File.Exists(keepFile));
         Assert.False(File.Exists(tempFile));
-        Assert.False(Directory.Exists(emptySub));
+        Assert.True(Directory.Exists(emptySub));
     }
 
     [Fact]

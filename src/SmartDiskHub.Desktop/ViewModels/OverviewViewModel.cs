@@ -94,6 +94,12 @@ public sealed partial class OverviewViewModel : PageViewModelBase
         _ = LoadActivityAsync();
     }
 
+    public override void OnEvictedFromCache()
+    {
+        _ws.Messenger.UnregisterAll(this);
+        base.OnEvictedFromCache();
+    }
+
     private void UpdateGreeting()
     {
         var hr = DateTime.Now.Hour;

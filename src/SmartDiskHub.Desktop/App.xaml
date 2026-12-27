@@ -21,7 +21,6 @@
       <conv:EqualityToTagConverter x:Key="EqualityToTagConverter"/>
       <conv:EqualityToBoolConverter x:Key="EqualityToBoolConverter"/>
       <conv:CountToVisibilityConverter x:Key="CountToVisibilityConverter"/>
-      <conv:BadgeToneConverter x:Key="BadgeToneConverter"/>
       <conv:IconGeometryConverter x:Key="IconGeometryConverter"/>
       <conv:SelectedBorderBrushConverter x:Key="SelectedBorderBrushConverter"/>
       <conv:DeltaToneBrushConverter x:Key="DeltaToneBrushConverter"/>

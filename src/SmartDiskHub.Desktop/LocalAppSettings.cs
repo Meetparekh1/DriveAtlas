@@ -7,7 +7,7 @@ using SmartDiskHub.Infrastructure;
 namespace SmartDiskHub.Desktop;
 
 public sealed record LocalAppSettings(
-    bool LightTheme = false,
+    bool LightTheme = true,
     string? Salt = null,
     string? PasswordHash = null,
     string[]? ExcludedFolders = null,
@@ -22,32 +22,47 @@ public sealed record LocalAppSettings(
     public bool StartWithWindows { get; init; }
     public bool TrayHealthAlerts { get; init; }
     public string BackgroundMode { get; init; } = "Normal";
-    public string? BackgroundImage { get; init; }
+    public string? BackgroundImage { get; init; } = BackgroundImageService.DefaultWallpaperKey;
     public string AccentTheme { get; init; } = "Lime";
     public bool SidebarCollapsed { get; init; }
 
-    // v2 design settings
-    public string StyleMode { get; init; } = "Flat"; // "Flat" (default) or "Glass"
-    public string ThemeMode { get; init; } = "Dark"; // "Light", "Dark", "System"
+    // v2 design settings (Glass Light with bundled default wallpaper)
+    public string StyleMode { get; init; } = "Glass"; // "Flat" or "Glass" (default)
+    public string ThemeMode { get; init; } = "Light"; // "Light" (default), "Dark", "System"
     public string PerformanceMode { get; init; } = "Balanced"; // "Low", "Balanced", "High"
-    public string AnimationsMode { get; init; } = "Full"; // "Full", "Reduced", "Off"
+    public string AnimationsMode { get; init; } = "Reduced"; // "Full", "Reduced" (default), "Off"
     public bool CompactMode { get; init; }
     public bool AnimationsEnabled { get; init; } = true;
     public int PinLength { get; init; } // 0 = legacy unknown (defaults to 4 dots on Lock screen)
 
     // v4.4 Part 3 Appearance & Accessibility settings
-    public string BackgroundType { get; init; } = "Default"; // "Default", "Solid", "Image"
+    public string BackgroundType { get; init; } = "Image"; // "Default", "Solid", "Image" (default)
     public string BackgroundSolidHex { get; init; } = "#5B8CF0";
     public string BackgroundImageFit { get; init; } = "Fill"; // "Fill", "Fit", "Centre", "Tile"
-    public string BackgroundImagePosition { get; init; } = "Centre"; // "Centre", "Top", "Bottom", "Left", "Right"
+    public string BackgroundImagePosition { get; init; } = "Top"; // "Centre", "Top", "Bottom", "Left", "Right"
     public int BackgroundDimPercent { get; init; } = 35; // 0..80
-    public int GlassBlurRadius { get; init; } = 24; // 0..40 (0 in Flat, 24 default in Glass)
-    public int CardOpacityPercent { get; init; } = 65; // 40..90
+    public int GlassBlurRadius { get; init; } = 40; // 0..40 (0 in Flat, 40 default in Glass)
+    public int CardOpacityPercent { get; init; } = 40; // 40..90
     public string ReduceTransparencyMode { get; init; } = "FollowWindows"; // "FollowWindows", "On", "Off"
 
     // v4.4 Part 6 Beta settings
     public bool HasCompletedFirstRun { get; init; }
     public bool CheckForUpdates { get; init; } = true;
+
+    // Phase 3 Cleaner hardening settings
+    public int CleanerMinimumAgeHours { get; init; } = 24;
+
+    // Phase 4 Scaled VACUUM threshold settings
+    public int VacuumMinFreelistMb { get; init; } = 50;
+    public int VacuumMinFreelistPercent { get; init; } = 25;
+
+    // Phase 6 Window / Tray close behavior ("Tray" default or "Exit")
+    public string CloseWindowAction { get; init; } = "Tray";
+
+    // Phase 8 Hashing I/O cap (only applied to full content hashing when HashingIoCap flag is enabled)
+    public bool LimitHashingReadSpeed { get; init; }
+    public int HashingMaxReadMiBpsSsd { get; init; } = 150;
+    public int HashingMaxReadMiBpsHdd { get; init; } = 50;
 
     public bool LockEnabled => PasswordHash is not null;
 
@@ -83,11 +98,17 @@ public sealed record LocalAppSettings(
         return settings with
         {
             ScanLimit = Math.Clamp(settings.ScanLimit, 0, 4096),
+            CleanerMinimumAgeHours = Math.Clamp(settings.CleanerMinimumAgeHours, 0, 720),
+            VacuumMinFreelistMb = Math.Clamp(settings.VacuumMinFreelistMb, 1, 10_240),
+            VacuumMinFreelistPercent = Math.Clamp(settings.VacuumMinFreelistPercent, 1, 100),
+            HashingMaxReadMiBpsSsd = Math.Clamp(settings.HashingMaxReadMiBpsSsd, 1, 10_000),
+            HashingMaxReadMiBpsHdd = Math.Clamp(settings.HashingMaxReadMiBpsHdd, 1, 10_000),
             PauseTemperature = settings.PauseTemperature is >= 35 and <= 85 ? settings.PauseTemperature : 60,
             Profile = Enum.IsDefined(settings.Profile) ? settings.Profile : DriveProfile.Balanced,
             BackgroundMode = settings.BackgroundMode is "Normal" or "Blur" or "Custom" ? settings.BackgroundMode : "Normal",
             StyleMode = settings.StyleMode is "Flat" or "Glass" ? settings.StyleMode : "Flat",
             ThemeMode = settings.ThemeMode is "Light" or "Dark" or "System" ? settings.ThemeMode : (settings.LightTheme ? "Light" : "Dark"),
+            CloseWindowAction = settings.CloseWindowAction is "Tray" or "Exit" ? settings.CloseWindowAction : "Tray",
             PerformanceMode = settings.PerformanceMode is "Low" or "Balanced" or "High" ? settings.PerformanceMode : "Balanced",
             AnimationsMode = settings.AnimationsMode is "Full" or "Reduced" or "Off" ? settings.AnimationsMode : "Full",
             AccentTheme = ThemeService.FindAccent(settings.AccentTheme).Name

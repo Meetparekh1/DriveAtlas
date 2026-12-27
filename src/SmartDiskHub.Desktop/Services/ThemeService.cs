@@ -67,6 +67,127 @@ public static class ThemeService
         _ => IsWindowsLightTheme()
     };
 
+    public static event EventHandler? ThemeChanged;
+
+    private static readonly object WeakLock = new();
+    private static readonly List<(WeakReference<FrameworkElement> Target, Action<FrameworkElement> Callback)> WeakSubscribers = [];
+
+    /// <summary>
+    /// Tracks the last resolved theme state so WM_SETTINGCHANGE only re-applies when effective theme changed.
+    /// </summary>
+    private static (bool IsLight, bool IsGlass, bool IsHighContrast, bool Transparency, string Accent, bool Initialized) _lastResolved;
+
+    /// <summary>
+    /// Subscribes a FrameworkElement to ThemeChanged without rooting it in memory.
+    /// Pass a static callback (no closure capturing target).
+    /// </summary>
+    public static void SubscribeWeak(FrameworkElement target, Action<FrameworkElement> callback)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(callback);
+        lock (WeakLock)
+        {
+            WeakSubscribers.RemoveAll(s => !s.Target.TryGetTarget(out var el) || ReferenceEquals(el, target));
+            WeakSubscribers.Add((new WeakReference<FrameworkElement>(target), callback));
+        }
+    }
+
+    private static void RaiseThemeChanged()
+    {
+        ThemeChanged?.Invoke(null, EventArgs.Empty);
+
+        List<(FrameworkElement Target, Action<FrameworkElement> Callback)> live;
+        lock (WeakLock)
+        {
+            live = new List<(FrameworkElement, Action<FrameworkElement>)>(WeakSubscribers.Count);
+            for (int i = WeakSubscribers.Count - 1; i >= 0; i--)
+            {
+                if (WeakSubscribers[i].Target.TryGetTarget(out var el))
+                    live.Add((el, WeakSubscribers[i].Callback));
+                else
+                    WeakSubscribers.RemoveAt(i);
+            }
+        }
+
+        foreach (var (el, cb) in live)
+        {
+            try { cb(el); }
+            catch { }
+        }
+    }
+
+    public static bool IsDarkColor(Color c) =>
+        ContrastEnforcementService.RelativeLuminance(c) <= 0.5;
+
+    /// <summary>
+    /// Populates HighContrast.xaml Color keys from live SystemColors because WPF BAML
+    /// does not evaluate x:Static markup inside &lt;Color&gt; element text.
+    /// </summary>
+    public static void PopulateHighContrastColors(ResourceDictionary dict)
+    {
+        dict["BgColor"] = SystemColors.WindowColor;
+        dict["SurfaceColor"] = SystemColors.WindowColor;
+        dict["Surface2Color"] = SystemColors.ControlColor;
+        dict["SurfaceMutedColor"] = SystemColors.ControlColor;
+        dict["LineColor"] = SystemColors.WindowFrameColor;
+        dict["Line2Color"] = SystemColors.WindowFrameColor;
+        dict["TextColor"] = SystemColors.WindowTextColor;
+        dict["TextDimColor"] = SystemColors.WindowTextColor;
+        dict["TextMuteColor"] = SystemColors.GrayTextColor;
+
+        dict["AccentColor"] = SystemColors.HighlightColor;
+        dict["AccentSoftColor"] = SystemColors.WindowColor;
+        dict["AccentBorderColor"] = SystemColors.HighlightColor;
+        dict["OnAccentColor"] = SystemColors.HighlightTextColor;
+
+        dict["SystemAppsColor"] = SystemColors.HotTrackColor;
+        dict["UserDataColor"] = SystemColors.HighlightColor;
+        dict["SuccessColor"] = SystemColors.HighlightColor;
+        dict["WarnColor"] = SystemColors.HotTrackColor;
+        dict["DangerColor"] = SystemColors.HighlightColor;
+        dict["UncategorizedColor"] = SystemColors.GrayTextColor;
+    }
+
+    public static bool HasResolvedThemeChanged(string themeMode, string accentName, string styleMode, LocalAppSettings? appearance = null)
+    {
+        var isHc = SystemParameters.HighContrast;
+        var isLight = isHc ? !IsDarkColor(SystemColors.WindowColor) : ResolveIsLight(themeMode);
+        var isGlass = !isHc && string.Equals(styleMode, "Glass", StringComparison.OrdinalIgnoreCase);
+        var transparency = appearance is not null
+            ? !ResolveReduceTransparency(appearance.ReduceTransparencyMode)
+            : IsTransparencyEnabled();
+        var next = (isLight, isGlass, isHc, transparency, accentName, true);
+        return !_lastResolved.Initialized || _lastResolved != next;
+    }
+
+    private static SolidColorBrush FrozenBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    /// <summary>
+    /// 7.1 Single place that constructs all frozen accent-derived brushes for a theme dictionary.
+    /// </summary>
+    public static void ApplyAccentBrushes(ResourceDictionary dict, Color acColor, Color softColor, Color bdColor, Color onColor,
+        Color? tabUnderlineColor = null, Color? primaryBtnBgColor = null, Color? primaryBtnBorderColor = null, Color? primaryBtnFgColor = null)
+    {
+        dict["AccentColor"] = acColor;
+        dict["AccentSoftColor"] = softColor;
+        dict["AccentBorderColor"] = bdColor;
+        dict["OnAccentColor"] = onColor;
+
+        dict["AccentBrush"] = FrozenBrush(acColor);
+        dict["AccentSoftBrush"] = FrozenBrush(softColor);
+        dict["AccentBorderBrush"] = FrozenBrush(bdColor);
+        dict["OnAccentBrush"] = FrozenBrush(onColor);
+        dict["TabUnderlineBrush"] = FrozenBrush(tabUnderlineColor ?? acColor);
+        dict["PrimaryBtnBgBrush"] = FrozenBrush(primaryBtnBgColor ?? acColor);
+        dict["PrimaryBtnBorderBrush"] = FrozenBrush(primaryBtnBorderColor ?? acColor);
+        dict["PrimaryBtnFgBrush"] = FrozenBrush(primaryBtnFgColor ?? onColor);
+    }
+
     public static void Apply(string themeMode, string accentName, string styleMode, Window? window = null, bool allowGlassBlur = true, string? animationsMode = null, string? performanceMode = null, LocalAppSettings? appearance = null)
     {
         if (animationsMode is not null || performanceMode is not null)
@@ -77,12 +198,17 @@ public static class ThemeService
 
         if (SystemParameters.HighContrast)
         {
-            app.Resources.MergedDictionaries[0] = new ResourceDictionary
+            var hcIsLight = !IsDarkColor(SystemColors.WindowColor);
+            var hcDict = new ResourceDictionary
             {
                 Source = new Uri("Themes/HighContrast.xaml", UriKind.Relative)
             };
+            PopulateHighContrastColors(hcDict);
+            app.Resources.MergedDictionaries[0] = hcDict;
             GlassBackdropService.Instance.SetState(false, false, false, IsTransparencyEnabled(), RenderCapability.Tier >> 16, true);
-            if (window is not null) ApplyWindowChrome(window, isLight: false, isGlass: false, isDarkGlass: false);
+            if (window is not null) ApplyWindowChrome(window, isLight: hcIsLight, isGlass: false, isDarkGlass: false);
+            _lastResolved = (hcIsLight, false, true, IsTransparencyEnabled(), accentName, true);
+            RaiseThemeChanged();
             return;
         }
 
@@ -91,19 +217,29 @@ public static class ThemeService
 
         if (appearance is not null)
         {
-            var bgBmp = string.Equals(appearance.BackgroundType, "Image", StringComparison.OrdinalIgnoreCase)
-                ? BackgroundImageService.LoadForMonitor(appearance.BackgroundImage, BackgroundImageService.GetActiveMonitorWidth(window))
-                : null;
-            GlassBackdropService.Instance.ConfigureAppearance(
-                appearance.BackgroundType,
-                appearance.BackgroundSolidHex,
-                bgBmp,
-                appearance.BackgroundImageFit,
-                appearance.BackgroundImagePosition,
-                appearance.BackgroundDimPercent,
-                isGlass ? appearance.GlassBlurRadius : 0,
-                appearance.CardOpacityPercent);
+            var isCustomBg = !string.Equals(appearance.BackgroundType, "Default", StringComparison.OrdinalIgnoreCase);
+            if (isGlass || isCustomBg)
+            {
+                var bgBmp = string.Equals(appearance.BackgroundType, "Image", StringComparison.OrdinalIgnoreCase)
+                    ? BackgroundImageService.LoadForMonitor(appearance.BackgroundImage, BackgroundImageService.GetActiveMonitorWidth(window))
+                    : null;
+                GlassBackdropService.Instance.ConfigureAppearance(
+                    appearance.BackgroundType,
+                    appearance.BackgroundSolidHex,
+                    bgBmp,
+                    appearance.BackgroundImageFit,
+                    appearance.BackgroundImagePosition,
+                    appearance.BackgroundDimPercent,
+                    isGlass ? appearance.GlassBlurRadius : 0,
+                    appearance.CardOpacityPercent);
+            }
+            else
+            {
+                // Flat + Default: bypass BackgroundImageService decoding and blur allocations completely.
+                GlassBackdropService.Instance.ConfigureAppearance("Default", appearance.BackgroundSolidHex, null, "Fill", "Centre", 0, 0, 100);
+            }
         }
+        GlassBackdropService.Instance.ResetSlowRenderCounter();
 
         var transparencyEffective = appearance is not null
             ? !ResolveReduceTransparency(appearance.ReduceTransparencyMode)
@@ -112,7 +248,25 @@ public static class ThemeService
         if (isGlass)
         {
             var uri = isLight ? "Themes/Glass.xaml" : "Themes/GlassDark.xaml";
-            app.Resources.MergedDictionaries[0] = new ResourceDictionary { Source = new Uri(uri, UriKind.Relative) };
+            var glassDict = new ResourceDictionary { Source = new Uri(uri, UriKind.Relative) };
+
+            if (isLight)
+            {
+                ApplyAccentBrushes(glassDict,
+                    Parse("#1747D6"), Parse("#1F1747D6"), Parse("#401747D6"), Parse("#FFFFFF"),
+                    tabUnderlineColor: Parse("#0E1B3D"));
+            }
+            else
+            {
+                ApplyAccentBrushes(glassDict,
+                    Parse("#7AA2FF"), Parse("#1F7AA2FF"), Parse("#4D7AA2FF"), Parse("#0B0C10"),
+                    tabUnderlineColor: Parse("#F2F3F5"),
+                    primaryBtnBgColor: Parse("#EBF2F3F5"),
+                    primaryBtnBorderColor: Parse("#FFFFFF"),
+                    primaryBtnFgColor: Parse("#0B0C10"));
+            }
+
+            app.Resources.MergedDictionaries[0] = glassDict;
 
             var tier = RenderCapability.Tier >> 16;
             GlassBackdropService.Instance.SetState(true, !isLight, allowGlassBlur, transparencyEffective, tier, false);
@@ -127,6 +281,8 @@ public static class ThemeService
                     GlassBackdropService.Instance.ScheduleRebuild(w, h, dpi.DpiScaleX, dpi.DpiScaleY, immediate: true);
                 }
             }
+            _lastResolved = (isLight, true, false, transparencyEffective, accentName, true);
+            RaiseThemeChanged();
             return;
         }
 
@@ -143,21 +299,15 @@ public static class ThemeService
         var bdColor = Parse(isLight ? accent.LightBorderHex : accent.DarkBorderHex);
         var onColor = Parse(isLight ? accent.LightOnHex : accent.DarkOnHex);
 
-        dict["AccentColor"] = acColor;
-        dict["AccentSoftColor"] = softColor;
-        dict["AccentBorderColor"] = bdColor;
-        dict["OnAccentColor"] = onColor;
-        dict["AccentBrush"] = new SolidColorBrush(acColor);
-        dict["AccentSoftBrush"] = new SolidColorBrush(softColor);
-        dict["AccentBorderBrush"] = new SolidColorBrush(bdColor);
-        dict["OnAccentBrush"] = new SolidColorBrush(onColor);
-        dict["TabUnderlineBrush"] = new SolidColorBrush(acColor);
+        ApplyAccentBrushes(dict, acColor, softColor, bdColor, onColor);
 
         app.Resources.MergedDictionaries[0] = dict;
         if (window is not null) ApplyWindowChrome(window, isLight, isGlass: false, isDarkGlass: false);
+        _lastResolved = (isLight, false, false, transparencyEffective, accentName, true);
+        RaiseThemeChanged();
     }
 
-    private static void ApplyWindowChrome(Window window, bool isLight, bool isGlass, bool isDarkGlass)
+    public static void ApplyWindowChrome(Window window, bool isLight, bool isGlass, bool isDarkGlass)
     {
         var handle = new WindowInteropHelper(window).Handle;
         if (handle != IntPtr.Zero)
@@ -180,6 +330,20 @@ public static class ThemeService
         }
 
         window.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, "BgBrush");
+    }
+
+    /// <summary>
+    /// Applies current window chrome matching the active theme (used by ThemedDialog on SourceInitialized).
+    /// </summary>
+    public static void ApplyCurrentWindowChrome(Window window)
+    {
+        if (SystemParameters.HighContrast)
+        {
+            var hcIsLight = !IsDarkColor(SystemColors.WindowColor);
+            ApplyWindowChrome(window, isLight: hcIsLight, isGlass: false, isDarkGlass: false);
+            return;
+        }
+        ApplyWindowChrome(window, isLight: _lastResolved.IsLight, isGlass: _lastResolved.IsGlass, isDarkGlass: _lastResolved.IsGlass && !_lastResolved.IsLight);
     }
 
     private static Color Parse(string hex) => (Color)ColorConverter.ConvertFromString(hex);

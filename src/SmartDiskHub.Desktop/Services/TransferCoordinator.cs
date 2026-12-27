@@ -15,7 +15,7 @@ namespace SmartDiskHub.Desktop.Services;
 public sealed partial class TransferCoordinator : ObservableObject
 {
     private readonly DriveCatalogueService _catalogue;
-    private readonly WindowsCopyService _copyService = new();
+    private readonly WindowsCopyService _copyService;
     private readonly IMessenger _messenger;
     private readonly AppLogService? _log;
     private readonly OperationProgressService? _progress;
@@ -42,12 +42,18 @@ public sealed partial class TransferCoordinator : ObservableObject
     public IRelayCommand CancelCopyCommand { get; }
     public IRelayCommand ClearCopyCommand { get; }
 
-    public TransferCoordinator(DriveCatalogueService catalogue, IMessenger messenger, AppLogService? log = null, OperationProgressService? progress = null)
+    public TransferCoordinator(
+        DriveCatalogueService catalogue,
+        IMessenger messenger,
+        AppLogService? log = null,
+        OperationProgressService? progress = null,
+        WindowsCopyService? copyService = null)
     {
         _catalogue = catalogue;
         _messenger = messenger;
         _log = log;
         _progress = progress;
+        _copyService = copyService ?? new WindowsCopyService();
 
         CopyCommand = new AsyncRelayCommand(CopyAsync);
         PauseCopyCommand = new RelayCommand(PauseCopy);

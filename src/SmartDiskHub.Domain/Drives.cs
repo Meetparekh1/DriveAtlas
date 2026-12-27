@@ -28,7 +28,7 @@ public enum CatalogueSortOrder { Relevance, SizeDesc, ModifiedDesc, NameAsc }
 public sealed record CatalogueQuery(string Text, CatalogueItemKind? Kind=null, Guid? DriveId=null, int Limit=500,
     long? MinimumSize=null,long? MaximumSize=null,bool? OnlineOnly=null,IReadOnlySet<Guid>? OnlineDriveIds=null,
     IReadOnlyList<string>? Extensions=null,long? ModifiedAfterUnix=null,CatalogueSortOrder SortOrder=CatalogueSortOrder.Relevance,
-    bool ExcludeSystemFiles=true, bool Interactive=false);
+    bool ExcludeSystemFiles=true, bool Interactive=false, bool MatchInFolderNames=false);
 public sealed record CatalogueScanCount(long Files, long Folders, long Issues=0)
 {
     public long Items => Files+Folders+Issues;

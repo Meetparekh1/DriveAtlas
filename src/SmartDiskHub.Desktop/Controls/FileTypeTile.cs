@@ -35,6 +35,7 @@ public sealed class FileTypeTile : Border
         CornerRadius = new CornerRadius(10);
         BorderThickness = new Thickness(1);
         UpdateTile();
+        Services.ThemeService.SubscribeWeak(this, static el => ((FileTypeTile)el).UpdateTile());
     }
 
     public static (string Category, string ColorKey) Classify(string fileName)

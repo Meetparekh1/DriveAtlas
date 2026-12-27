@@ -17,20 +17,24 @@
           <TextBlock Text="Duplicates" Style="{StaticResource PageTitle}"/>
           <TextBlock Text="{Binding Duplicates.DuplicateStatus}" Style="{StaticResource PageSubtitle}"/>
           <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
-            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,16,8">
+            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,16,8">
               <StackPanel Orientation="Horizontal">
-                <Button Content="Instant" Style="{StaticResource UnderlineTab}" Command="{Binding SetModeCommand}" CommandParameter="Instant"
-                        Tag="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Instant}"/>
-                <Button Content="Quick" Style="{StaticResource UnderlineTab}" Command="{Binding SetModeCommand}" CommandParameter="Quick"
-                        Tag="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Quick}"/>
-                <Button Content="Balanced" Style="{StaticResource UnderlineTab}" Command="{Binding SetModeCommand}" CommandParameter="Balanced"
-                        Tag="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Balanced}"/>
-                <Button Content="Exact" Style="{StaticResource UnderlineTab}" Command="{Binding SetModeCommand}" CommandParameter="Exact"
-                        Tag="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToTagConverter}, ConverterParameter=Exact}"/>
+                <RadioButton Content="Instant" Style="{StaticResource SegmentedItem}" GroupName="DupMode"
+                             IsChecked="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Instant, Mode=OneWay}"
+                             Command="{Binding SetModeCommand}" CommandParameter="Instant"/>
+                <RadioButton Content="Quick" Style="{StaticResource SegmentedItem}" GroupName="DupMode"
+                             IsChecked="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Quick, Mode=OneWay}"
+                             Command="{Binding SetModeCommand}" CommandParameter="Quick"/>
+                <RadioButton Content="Balanced" Style="{StaticResource SegmentedItem}" GroupName="DupMode"
+                             IsChecked="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Balanced, Mode=OneWay}"
+                             Command="{Binding SetModeCommand}" CommandParameter="Balanced"/>
+                <RadioButton Content="Exact" Style="{StaticResource SegmentedItem}" GroupName="DupMode"
+                             IsChecked="{Binding Duplicates.SelectedDuplicateMode, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Exact, Mode=OneWay}"
+                             Command="{Binding SetModeCommand}" CommandParameter="Exact"/>
               </StackPanel>
             </Border>
             <StackPanel VerticalAlignment="Center" Margin="0,0,0,8">
-              <TextBlock Text="{Binding Duplicates.DuplicateModeDescription}" Style="{StaticResource CaptionText}"/>
+              <TextBlock Text="{Binding Duplicates.DuplicateModeDescription}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding EstimatedScanTime}" Style="{StaticResource CaptionText}" FontSize="11"/>
             </StackPanel>
           </WrapPanel>

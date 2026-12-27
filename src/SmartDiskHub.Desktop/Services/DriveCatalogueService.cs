@@ -32,6 +32,8 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
 
     private DriveRow[] _all = [];
     private IReadOnlyList<IndexedVolume> _indexed = [];
+    private HashSet<string> _knownOnlineDriveKeys = new(StringComparer.OrdinalIgnoreCase);
+    private bool _hasCompletedFirstDiscovery;
     private CancellationTokenSource? _indexCancellation;
     private bool _initialized;
     private bool _disposed;
@@ -55,7 +57,14 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
     public IReadOnlyList<IndexedVolume> IndexedVolumes => _indexed;
     public bool HasDrives => Rows.Count > 0;
     public bool HasActivity => Activity.Length > 0;
-    public CancellationToken LifetimeToken => _lifetime.Token;
+    public CancellationToken LifetimeToken
+    {
+        get
+        {
+            try { return _disposed ? new CancellationToken(canceled: true) : _lifetime.Token; }
+            catch (ObjectDisposedException) { return new CancellationToken(canceled: true); }
+        }
+    }
 
     public ObservableCollection<DriveRowViewModel> Rows { get; } = [];
     public ObservableCollection<IndexedVolumeOption> BrowseVolumes { get; } = [];
@@ -124,9 +133,25 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             Status = "Reading device information. Saved file catalogues remain available.";
             _all = (await new RefreshCatalogue(_discovery, _repository).ExecuteAsync(_lifetime.Token)).ToArray();
             foreach (var added in _all.Where(row => row.Online && row.Match.Kind == MatchKind.New && row.Saved is not null))
-                _ = CaptureBaselineAsync(added.Saved!.Id, added.Disk, _lifetime.Token);
+                CaptureBaselineAsync(added.Saved!.Id, added.Disk, _lifetime.Token).SafeFireAndForget(_log, context: "CaptureBaseline");
             await ReloadIndexMetadataAsync();
             Refilter();
+            var onlineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in _all.Where(x => x.Online))
+            {
+                var key = r.Saved?.Id.ToString() ?? r.Disk.DevicePath;
+                onlineKeys.Add(key);
+                if (_hasCompletedFirstDiscovery && !_knownOnlineDriveKeys.Contains(key))
+                {
+                    var label = r.Saved?.Name ?? r.Disk.Model ?? r.Disk.DevicePath;
+                    var mounts = string.Join(", ", r.Disk.Volumes.Select(v => v.MountPoint).Where(m => !string.IsNullOrWhiteSpace(m)));
+                    var detail = string.IsNullOrWhiteSpace(mounts) ? "Connected and ready to index." : $"{mounts} connected · ready to index.";
+                    _messenger.Send(new ToastMessage($"New drive connected: {label}", detail, "ok"));
+                }
+            }
+            _knownOnlineDriveKeys = onlineKeys;
+            _hasCompletedFirstDiscovery = true;
+
             Status = $"Device information updated · {_all.Count(x => x.Online)} connected · {_indexed.Sum(x => x.EntryCount):N0} saved folders/files.";
             _messenger.Send(new DrivesUpdatedMessage());
         }
@@ -162,7 +187,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             var existing = saved.FirstOrDefault(x => x.Id == existingId);
             var entry = new SavedDisk(existing?.Id ?? Guid.NewGuid(), existing?.Name ?? row.Title, row.Source.Disk, DateTimeOffset.UtcNow);
             await _repository.SaveDiskAsync(entry, _lifetime.Token);
-            if (existing is null) _ = CaptureBaselineAsync(entry.Id, row.Source.Disk, _lifetime.Token);
+            if (existing is null) CaptureBaselineAsync(entry.Id, row.Source.Disk, _lifetime.Token).SafeFireAndForget(_log, context: "CaptureBaseline");
             _all = _all.Where(x => x != row.Source && x.Saved?.Id != entry.Id).Append(new(row.Source.Disk, entry,
                 new(MatchKind.Matched, entry.Id, "Explicit association confirmed for this connection.", [entry.Id]), true)).ToArray();
             Refilter();
@@ -200,11 +225,12 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
         finally { Busy = false; }
     }
 
-    public async Task IndexAsync(DriveRowViewModel row)
+    public async Task<bool> IndexAsync(DriveRowViewModel row)
     {
-        if (Busy || row.Source.Saved is null || !row.Source.Online) return;
+        if (Busy || row.Source.Saved is null || !row.Source.Online) return false;
         Busy = true;
         Indexing = true;
+        bool succeeded = false;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _indexCancellation = cancellation;
         var token = cancellation.Token;
@@ -216,6 +242,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
         if (!IndexJobs.Contains(job)) IndexJobs.Add(job);
         job.Percent = 0;
         CurrentJob = job;
+        _messenger.Send(new ToastMessage("Indexing started", $"{row.Title} · scanning folders and files…", "info"));
         job.Remaining = "Estimating remaining time…";
         var expected = _indexed.Where(item => item.DriveId == row.Source.Saved.Id).Sum(item => item.EntryCount);
         job.IsIndeterminate = expected <= 0;
@@ -282,6 +309,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             if (catalogue is not null && fullScans > 0) await catalogue.TrimSamplesAsync(token);
             Status = $"Catalogue updated for {row.Title} in {FormatDuration(timer.Elapsed)} · {journalUpdates} journal updates · {fullScans} full scans.";
             job.IsIndeterminate = false; job.Percent = 100; job.Remaining = $"Done in {FormatDuration(timer.Elapsed)}";
+            succeeded = true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -312,6 +340,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             }
             Busy = false;
         }
+        return succeeded;
     }
 
     private static async IAsyncEnumerable<CatalogueEntry> TrackIndexProgress(
@@ -363,7 +392,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
                         if (baseline is null && reading.State != DriveHealthState.Unavailable)
                         {
                             baseline = new(DateTimeOffset.Now, reading);
-                            _ = SaveBaselineAsync(catalogue, saved.Id, baseline, token);
+                            SaveBaselineAsync(catalogue, saved.Id, baseline, token).SafeFireAndForget(_log, context: "SaveBaseline");
                         }
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
@@ -485,8 +514,8 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
     {
         if (_disposed) return;
         _disposed = true;
-        _lifetime.Cancel();
-        _lifetime.Dispose();
+        try { _lifetime.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private sealed class OpDisposableWrapper(OperationHandle op) : IProgress<long>, IDisposable
@@ -525,11 +554,18 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             _timer.Start();
         }
 
-        private async void Tick(object? sender, EventArgs args)
+        private void Tick(object? sender, EventArgs args) =>
+            TickAsync().SafeFireAndForget(_owner._log, context: "OperationHandle.Tick");
+
+        private async Task TickAsync()
         {
             if (_disposed) return;
-            Display(false);
-            if (++_ticks % 5 == 0) await PollAsync();
+            try
+            {
+                Display(false);
+                if (++_ticks % 5 == 0) await PollAsync();
+            }
+            catch (OperationCanceledException) { }
         }
 
         public async Task PollAsync()
@@ -605,6 +641,7 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
             if (_disposed) return;
             _disposed = true;
             _timer.Stop();
+            _timer.Tick -= Tick;
             Display(true);
         }
     }
