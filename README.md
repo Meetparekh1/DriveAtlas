@@ -128,3 +128,9 @@ dotnet publish src/SmartDiskHub.Desktop/SmartDiskHub.Desktop.csproj -c Release -
 - [docs/manual-test-results.md](docs/manual-test-results.md) — hardware/OS test checklist
 - [BENCHMARKS.md](BENCHMARKS.md) — workload and timing benchmarks
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — third-party licenses
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

@@ -22,6 +22,7 @@ public partial class App : System.Windows.Application
     private Mutex? _instanceMutex;
     private RegisteredWaitHandle? _listener;
     private string? _stateDir;
+    private bool _ownsMutex;
     private bool _ownsSession;
     private bool _exitApproved;
     private bool _shutdownInProgress;
@@ -79,6 +80,7 @@ public partial class App : System.Windows.Application
         var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(dbPath).ToUpperInvariant())));
         _instanceMutex = new Mutex(true, @"Local\SmartDiskHub.Mutex." + id, out var mutexCreatedNew);
+        _ownsMutex = mutexCreatedNew;
         _openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartDiskHub.Open." + id, out var first);
         if (!mutexCreatedNew || !first)
         {
@@ -464,7 +466,18 @@ public partial class App : System.Windows.Application
             StartupRecoveryService.MarkSessionCleanExit(_stateDir);
         _listener?.Unregister(null);
         _openSignal?.Dispose();
-        _instanceMutex?.ReleaseMutex();
+        if (_ownsMutex && _instanceMutex is not null)
+        {
+            try
+            {
+                _instanceMutex.ReleaseMutex();
+            }
+            catch (ApplicationException)
+            {
+                // Mutex was not owned by this thread/instance.
+            }
+            _ownsMutex = false;
+        }
         _instanceMutex?.Dispose();
         _tray?.Dispose();
         if (_services is not null)

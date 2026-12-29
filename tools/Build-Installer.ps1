@@ -8,6 +8,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'src\SmartDiskHub.Desktop\SmartDiskHub.Desktop.csproj'
 $version = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version
+if (-not $version) {
+    $propsPath = Join-Path $root 'Directory.Build.props'
+    if (Test-Path -LiteralPath $propsPath -PathType Leaf) {
+        $version = ([xml](Get-Content -LiteralPath $propsPath -Raw)).Project.PropertyGroup.Version
+    }
+}
+if (-not $version) { throw 'Could not determine app Version from project or Directory.Build.props.' }
 
 if (-not $Compiler) {
     $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -15,6 +22,7 @@ if (-not $Compiler) {
     else {
         $Compiler = @(
             (Join-Path $root '.local\installer-tools\inno-6.7.4\compiler\ISCC.exe')
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
             (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
             (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe')
         ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
@@ -31,7 +39,7 @@ $installerScript = Join-Path $PSScriptRoot 'Installer\SmartDiskHub.iss'
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 Push-Location -LiteralPath $root
 try {
-    $options = @()
+    $options = @('-p:PublishSingleFile=false')
     if ($Offline) { $options += '-p:NuGetAudit=false' }
     & dotnet publish $project -c Release -r win-x64 --self-contained true -m:1 --disable-build-servers -o $payload @options
     if ($LASTEXITCODE -ne 0) { throw 'The self-contained Windows build failed.' }
