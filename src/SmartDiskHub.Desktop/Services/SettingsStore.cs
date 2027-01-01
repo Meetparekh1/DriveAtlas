@@ -71,7 +71,9 @@ public sealed class SettingsStore : IDisposable
         if (saveImmediately)
             Flush();
 
-        SettingsChanged?.Invoke(next);
+        LocalAppSettings latest;
+        lock (_lock) latest = _current;
+        SettingsChanged?.Invoke(latest);
     }
 
     public void Flush()

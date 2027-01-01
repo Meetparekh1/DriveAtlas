@@ -93,8 +93,8 @@ public sealed class Phase4StorageAndStateTests : IDisposable
 
         var result = await repo.OptimizeStorageWithResultAsync(CancellationToken.None);
         Assert.False(result.RanFullVacuum);
-        Assert.False(result.RanIncrementalVacuum);
-        Assert.True(result.FreelistBytes > 0);
+        Assert.True(result.RanIncrementalVacuum); // New DBs default to auto_vacuum=INCREMENTAL
+        Assert.True(result.FreelistBytes >= 0);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 
 namespace SmartDiskHub.Domain.Safety;
 
@@ -118,14 +119,14 @@ public sealed class PathSafetyGuard : IPathSafetyGuard
     public bool IsSystemExtension(string? pathOrName)
     {
         if (string.IsNullOrEmpty(pathOrName)) return false;
-        var ext = Path.GetExtension(pathOrName);
+        var ext = Path.GetExtension(StripAlternateDataStream(pathOrName));
         return ext.Length > 0 && _systemExtensions.Contains(ext);
     }
 
     public bool IsScanExcludedExtension(string? pathOrName)
     {
         if (string.IsNullOrEmpty(pathOrName)) return false;
-        var ext = Path.GetExtension(pathOrName);
+        var ext = Path.GetExtension(StripAlternateDataStream(pathOrName));
         return ext.Length > 0 && (_systemExtensions.Contains(ext) || _scanExcludedExtensions.Contains(ext));
     }
 
@@ -246,6 +247,22 @@ public sealed class PathSafetyGuard : IPathSafetyGuard
                 $"Path could not be normalized: {ex.Message}");
         }
 
+        // Reject NTFS Alternate Data Streams (colon after drive root prefix).
+        if (HasAlternateDataStream(fullPath))
+        {
+            return SafetyDecision.Block(
+                SafetyReasonCode.InvalidPath,
+                "NTFS alternate data streams are not allowed for deletion.");
+        }
+
+        // Expand Windows 8.3 short names (e.g., WINDOW~1, PROGRA~1) only when '~' is present (zero overhead otherwise).
+        if (fullPath.Contains('~'))
+        {
+            var longPath = TryExpandLongPath(fullPath);
+            if (!string.IsNullOrEmpty(longPath))
+                fullPath = longPath;
+        }
+
         // Check UNC paths for protected shares or protected folders.
         if (IsUncPath(fullPath))
         {
@@ -257,8 +274,15 @@ public sealed class PathSafetyGuard : IPathSafetyGuard
         var alwaysBlocked = CheckAlwaysBlockedLocation(fullPath);
         if (alwaysBlocked is not null) return alwaysBlocked;
 
-        // 1.8 Reparse points & cloud placeholders (no hydration).
-        if (TryGetAttributesNoHydrate(fullPath, out var attrs))
+        // 1.8 Reparse points & cloud placeholders (no hydration). Fail closed if attributes cannot be read.
+        var attrResult = TryGetAttributesNoHydrateDetailed(fullPath, out var attrs);
+        if (attrResult == AttributeReadStatus.AccessOrIoError)
+        {
+            return SafetyDecision.Block(
+                SafetyReasonCode.InvalidPath,
+                "Item attributes could not be verified safely (access denied or I/O error).");
+        }
+        if (attrResult == AttributeReadStatus.Ok)
         {
             if ((attrs & CloudPlaceholderMask) != 0 && scope == DeletionScope.AutoCleaner)
             {
@@ -572,17 +596,63 @@ public sealed class PathSafetyGuard : IPathSafetyGuard
         }
     }
 
-    private static bool TryGetAttributesNoHydrate(string path, out FileAttributes attributes)
+    private enum AttributeReadStatus { Ok, NotFound, AccessOrIoError }
+
+    private static bool TryGetAttributesNoHydrate(string path, out FileAttributes attributes) =>
+        TryGetAttributesNoHydrateDetailed(path, out attributes) == AttributeReadStatus.Ok;
+
+    private static AttributeReadStatus TryGetAttributesNoHydrateDetailed(string path, out FileAttributes attributes)
     {
         try
         {
             attributes = File.GetAttributes(path);
-            return true;
+            return AttributeReadStatus.Ok;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            attributes = default;
+            return AttributeReadStatus.NotFound;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             attributes = default;
-            return false;
+            return AttributeReadStatus.AccessOrIoError;
         }
     }
+
+    private static bool HasAlternateDataStream(string fullPath)
+    {
+        var searchStart = fullPath.Length >= 2 && fullPath[1] == ':' ? 2 : 0;
+        return fullPath.IndexOf(':', searchStart) >= 0;
+    }
+
+    private static string StripAlternateDataStream(string pathOrName)
+    {
+        var searchStart = pathOrName.Length >= 2 && pathOrName[1] == ':' ? 2 : 0;
+        var colon = pathOrName.IndexOf(':', searchStart);
+        return colon >= 0 ? pathOrName[..colon] : pathOrName;
+    }
+
+    private static string? TryExpandLongPath(string path)
+    {
+        try
+        {
+            var needed = GetLongPathNameW(path, null, 0);
+            if (needed <= 0) return null;
+            var buffer = new char[needed];
+            var written = GetLongPathNameW(path, buffer, buffer.Length);
+            if (written <= 0) return null;
+            return new string(buffer, 0, written);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetLongPathNameW(
+        string lpszShortPath,
+        [Out] char[]? lpszLongPath,
+        int cchBuffer);
 }

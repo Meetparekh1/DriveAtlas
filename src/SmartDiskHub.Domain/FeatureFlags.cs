@@ -8,7 +8,7 @@ namespace SmartDiskHub.Domain;
 /// </summary>
 public sealed record FeatureFlags
 {
-    public bool SafeDeleteService { get; init; }
+    public bool SafeDeleteService { get; init; } = true;
     public bool ScaledVacuum { get; init; }
     public bool BatchedDeleteLog { get; init; }
     public bool SinglePassVerifiedCopy { get; init; }

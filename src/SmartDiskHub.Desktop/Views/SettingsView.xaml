@@ -58,19 +58,11 @@
 
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14">
                 <DockPanel>
-                  <Border DockPanel.Dock="Right" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="14" Padding="3">
-                    <StackPanel Orientation="Horizontal">
-                      <RadioButton Content="Keep in tray" Style="{StaticResource SegmentedItem}" GroupName="CloseAction"
-                                   IsChecked="{Binding CloseWindowAction, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Tray, Mode=OneWay}"
-                                   Command="{Binding SetCloseWindowActionCommand}" CommandParameter="Tray"/>
-                      <RadioButton Content="Exit" Style="{StaticResource SegmentedItem}" GroupName="CloseAction"
-                                   IsChecked="{Binding CloseWindowAction, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Exit, Mode=OneWay}"
-                                   Command="{Binding SetCloseWindowActionCommand}" CommandParameter="Exit"/>
-                    </StackPanel>
-                  </Border>
+                  <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" IsChecked="{Binding RunInBackground}"
+                            AutomationProperties.Name="Run in background"/>
                   <StackPanel Margin="0,0,12,0">
-                    <TextBlock Text="When I close the window" FontWeight="SemiBold"/>
-                    <TextBlock Text="Keep running in the system tray (default) or exit completely." Style="{StaticResource CaptionText}" FontSize="11.5"/>
+                    <TextBlock Text="Run in background" FontWeight="SemiBold"/>
+                    <TextBlock Text="Keep Smart Disk HUB running in the system tray when you close the window. Turn off to exit completely." Style="{StaticResource CaptionText}" FontSize="11.5"/>
                   </StackPanel>
                 </DockPanel>
               </Border>

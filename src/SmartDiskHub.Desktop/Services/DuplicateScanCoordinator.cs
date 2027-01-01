@@ -473,9 +473,15 @@ public sealed partial class DuplicateScanCoordinator : ObservableObject
             var selected = DuplicateDrives.Where(d => d.Selected).Select(d => d.Id).ToHashSet();
             if (selected.Count == 0 || (DuplicateCrossDriveOnly && selected.Count < 2))
             {
-                DuplicateStatus = DuplicateDrives.Count == 0 ? "No connected indexed drives are available." :
-                    DuplicateCrossDriveOnly ? "Select at least two drives for a cross-drive comparison." : "Select a drive to check.";
+                var msg = DuplicateDrives.Count == 0
+                    ? "No connected indexed drives are available. Index at least one drive first."
+                    : DuplicateCrossDriveOnly
+                        ? "Select at least two drives for a cross-drive comparison."
+                        : "Select a drive to check.";
+                DuplicateStatus = msg;
                 DuplicateProgress = "";
+                if (DuplicateDrives.Count == 0)
+                    _messenger.Send(new ToastMessage("Indexing required", msg, "warn"));
                 return;
             }
 

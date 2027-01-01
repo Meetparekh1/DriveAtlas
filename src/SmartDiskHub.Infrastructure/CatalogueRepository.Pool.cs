@@ -30,7 +30,7 @@ public sealed partial class CatalogueRepository
     private int _shrinkMemoryCount;
     private volatile bool _disposed;
     private readonly Timer _idleShrinkTimer;
-    internal int IdleShrinkDelayMs { get; set; } = 30_000;
+    internal int IdleShrinkDelayMs { get; set; } = 15_000;
 
     private sealed class ReaderSlot
     {

@@ -56,12 +56,15 @@ public sealed class DesktopGlassMotionAnalyzerTests
         Assert.Equal("Apps", AnalyzerCategoryPalette.ClassifyFile("setup.exe"));
         Assert.Equal("Archives", AnalyzerCategoryPalette.ClassifyFile("backup.zip"));
 
-        Assert.Equal(Color.FromRgb(0xF3, 0xA9, 0x5B), AnalyzerCategoryPalette.GetColor("Video"));
-        Assert.Equal(Color.FromRgb(0xF0, 0x70, 0x6A), AnalyzerCategoryPalette.GetColor("Images"));
-        Assert.Equal(Color.FromRgb(0x8B, 0x97, 0xFF), AnalyzerCategoryPalette.GetColor("Documents"));
-        Assert.Equal(Color.FromRgb(0x7E, 0xE2, 0xC4), AnalyzerCategoryPalette.GetColor("Apps"));
+        static Color Expected(string key, Color fallback) =>
+            System.Windows.Application.Current?.TryFindResource(key) is Color c ? c : fallback;
+
+        Assert.Equal(Expected("WarnColor", Color.FromRgb(0xF3, 0xA9, 0x5B)), AnalyzerCategoryPalette.GetColor("Video"));
+        Assert.Equal(Expected("DangerColor", Color.FromRgb(0xF0, 0x70, 0x6A)), AnalyzerCategoryPalette.GetColor("Images"));
+        Assert.Equal(Expected("SystemAppsColor", Color.FromRgb(0x8B, 0x97, 0xFF)), AnalyzerCategoryPalette.GetColor("Documents"));
+        Assert.Equal(Expected("SuccessColor", Color.FromRgb(0x7E, 0xE2, 0xC4)), AnalyzerCategoryPalette.GetColor("Apps"));
         Assert.Equal(Color.FromRgb(0xE0, 0xB3, 0xFF), AnalyzerCategoryPalette.GetColor("Archives"));
-        Assert.Equal(Color.FromRgb(0x8E, 0x95, 0xA3), AnalyzerCategoryPalette.GetColor("Mixed"));
+        Assert.Equal(Expected("UncategorizedColor", Color.FromRgb(0x8E, 0x95, 0xA3)), AnalyzerCategoryPalette.GetColor("Mixed"));
 
         var mix = new Dictionary<string, long>
         {

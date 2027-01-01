@@ -159,7 +159,7 @@ public sealed class DuplicateGroupViewModel : ObservableObject
                 Path.Combine(_displayMounts.GetValueOrDefault((file.DriveId, file.VolumeKey), file.MountPoint),
                     file.RelativePath.Replace('/', Path.DirectorySeparatorChar)),
                 file.MountPoint,
-                file.IndexedSeconds ?? 0)));
+                file.IndexedSeconds is long unixSec ? DateTimeOffset.FromUnixTimeSeconds(unixSec).UtcTicks : 0)));
     }
 
     public void ReleaseFiles()
@@ -216,9 +216,9 @@ public sealed class DriveHealthRow(DiskSnapshot disk, DriveHealthReading reading
     public DiskSnapshot Disk => disk;
     public DriveHealthReading Reading => reading;
     public BitmapImage? Artwork => null;
-    public string Temperature => reading.Nvme?.TemperatureCelsius is int c ? $"{c} °C" : "—";
+    public string Temperature => (reading.Nvme?.TemperatureCelsius ?? reading.Ata?.TemperatureCelsius ?? reading.TemperatureCelsius) is int c ? $"{c} °C" : "—";
     public string Endurance => reading.Nvme is { } nv ? $"{nv.PercentageUsed}%" : "—";
-    public string Hours => reading.Nvme?.PowerOnHours.ToString("N0") ?? "—";
+    public string Hours => reading.Nvme?.PowerOnHours.ToString("N0") ?? reading.Ata?.PowerOnHours.ToString("N0") ?? "—";
     public string Errors => reading.Nvme?.MediaErrors.ToString("N0") ?? "—";
     public string Name => disk.Model;
     public override string ToString() => Name;
@@ -232,7 +232,7 @@ public sealed class DriveHealthRow(DiskSnapshot disk, DriveHealthReading reading
     public string Source => reading.Source;
     public string Detail => reading.Detail;
     public string Warnings => reading.Nvme?.CriticalWarning.ToString() ?? "—";
-    public double TemperatureLevel => Math.Clamp(reading.Nvme?.TemperatureCelsius ?? 0, 0, 100);
+    public double TemperatureLevel => Math.Clamp(reading.Nvme?.TemperatureCelsius ?? reading.Ata?.TemperatureCelsius ?? reading.TemperatureCelsius ?? 0, 0, 100);
     public string FirstReading => baseline == null ? "First reading" : $"First reading · {baseline.ObservedAt.LocalDateTime:g}";
     public record Metric(string Label, string First, string Latest);
     public IEnumerable<Metric> Comparison

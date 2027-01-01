@@ -95,17 +95,23 @@
               <TextBlock Grid.Column="1" Text="{Binding LastReadText}" FontFamily="{StaticResource MonoFont}" FontSize="11"
                          Foreground="{DynamicResource TextMuteBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </Grid>
-            <TextBlock DockPanel.Dock="Top" Text="Limited SMART data reported for this drive (non-NVMe or restricted enclosure)."
-                       Style="{StaticResource CaptionText}" Margin="20,0,20,10"
-                       Visibility="{Binding HasLimitedData, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            <DockPanel DockPanel.Dock="Top" Margin="20,0,20,10" LastChildFill="True"
+                       Visibility="{Binding HasLimitedData, Converter={StaticResource BoolToVisibilityConverter}}">
+              <Button DockPanel.Dock="Right" Content="Restart as Admin" Style="{StaticResource SecondaryButton}"
+                      Margin="12,0,0,0" Padding="12,5" VerticalAlignment="Center"
+                      Command="{Binding RestartAsAdminCommand}"
+                      Visibility="{Binding CanElevateForSmart, Converter={StaticResource BoolToVisibilityConverter}}"/>
+              <TextBlock Text="{Binding LimitedDataHint}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"
+                         VerticalAlignment="Center"/>
+            </DockPanel>
             <DataGrid Style="{StaticResource DataTable}" ItemsSource="{Binding MetricRows}">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="METRIC" Binding="{Binding Metric}" Width="*" MinWidth="100">
+                <DataGridTextColumn Header="METRIC" Binding="{Binding Metric}" Width="*" MinWidth="120">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="BASELINE" Binding="{Binding Baseline}" Width="72">
+                <DataGridTextColumn Header="BASELINE" Binding="{Binding Baseline}" Width="Auto" MinWidth="84">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                       <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
@@ -113,7 +119,7 @@
                     </Style>
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="NOW" Binding="{Binding Now}" Width="64">
+                <DataGridTextColumn Header="NOW" Binding="{Binding Now}" Width="Auto" MinWidth="104">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                       <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
@@ -122,7 +128,7 @@
                     </Style>
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="CHANGE" Binding="{Binding Change}" Width="64">
+                <DataGridTextColumn Header="CHANGE" Binding="{Binding Change}" Width="Auto" MinWidth="78">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                       <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
@@ -130,7 +136,7 @@
                     </Style>
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTemplateColumn Header="STATUS" Width="74">
+                <DataGridTemplateColumn Header="STATUS" Width="Auto" MinWidth="78">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                       <Border Style="{StaticResource ToneBadgeBorder}" Tag="{Binding StatusTone}" HorizontalAlignment="Left">
@@ -177,7 +183,7 @@
                 </StackPanel>
               </StackPanel>
 
-              <controls:LineChart Points="{Binding TempPoints}" LimitValue="70" Height="150" Margin="0,4,0,6"/>
+              <controls:LineChart Points="{Binding TempPoints}" LimitValue="{Binding TempLimitValue}" Height="150" Margin="0,4,0,6"/>
               <Grid>
                 <TextBlock Text="24 h ago" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}"/>
                 <TextBlock Text="12 h" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Center"/>

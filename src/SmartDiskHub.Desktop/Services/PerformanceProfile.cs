@@ -39,10 +39,10 @@ public sealed record PerformanceProfile(
         {
             PerformanceMode.Low => new(
                 PerformanceMode.Low, "Low",
-                "Saves RAM and CPU: 1 scan thread, 64 KB buffers, 8 MB DB cache, no glass blur, 1 page kept alive.",
-                70, 110, 160,
-                SqliteCacheBudgetMb: 8, SqliteReadPoolSize: 2, SqliteTempStoreMemory: false, SqliteMmapMb: 0,
-                PagesKeptAlive: 1, PreviewCacheMb: 8, PreviewCacheItems: 10,
+                "Saves RAM and CPU: 1 scan thread, 64 KB buffers, 4 MB DB cache, no glass blur, 2 pages kept alive.",
+                50, 75, 130,
+                SqliteCacheBudgetMb: 4, SqliteReadPoolSize: 2, SqliteTempStoreMemory: false, SqliteMmapMb: 0,
+                PagesKeptAlive: 2, PreviewCacheMb: 15, PreviewCacheItems: 15,
                 ThumbnailsEnabled: false, SearchPageSize: 100,
                 ScanThreads: 1, ReadBufferKb: 64,
                 HealthPollSeconds: 300, HealthPollActiveSeconds: 60,
@@ -50,10 +50,10 @@ public sealed record PerformanceProfile(
 
             PerformanceMode.High => new(
                 PerformanceMode.High, "High",
-                "Maximum speed: all cores, 1 MB buffers, 128 MB DB cache, full-res blur, 4 pages kept alive.",
-                180, 280, 700,
-                SqliteCacheBudgetMb: 128, SqliteReadPoolSize: 4, SqliteTempStoreMemory: true, SqliteMmapMb: 256,
-                PagesKeptAlive: 4, PreviewCacheMb: 96, PreviewCacheItems: 200,
+                "Maximum speed: all cores, 1 MB buffers, 64 MB DB cache, full-res blur, 5 pages kept alive.",
+                110, 175, 550,
+                SqliteCacheBudgetMb: 64, SqliteReadPoolSize: 3, SqliteTempStoreMemory: true, SqliteMmapMb: 64,
+                PagesKeptAlive: 5, PreviewCacheMb: 96, PreviewCacheItems: 200,
                 ThumbnailsEnabled: true, SearchPageSize: 200,
                 ScanThreads: cores, ReadBufferKb: 1024,
                 HealthPollSeconds: 30, HealthPollActiveSeconds: 10,
@@ -61,10 +61,10 @@ public sealed record PerformanceProfile(
 
             _ => new(
                 PerformanceMode.Balanced, "Balanced",
-                "Daily balance: multi-core scans, 256 KB buffers, 32 MB DB cache, quarter-res glass blur, 2 pages kept alive.",
-                110, 160, 260,
-                SqliteCacheBudgetMb: 32, SqliteReadPoolSize: 3, SqliteTempStoreMemory: false, SqliteMmapMb: 64,
-                PagesKeptAlive: 2, PreviewCacheMb: 32, PreviewCacheItems: 50,
+                "Daily balance: multi-core scans, 256 KB buffers, 20 MB DB cache, quarter-res glass blur, 3 pages kept alive.",
+                75, 115, 220,
+                SqliteCacheBudgetMb: 20, SqliteReadPoolSize: 2, SqliteTempStoreMemory: false, SqliteMmapMb: 32,
+                PagesKeptAlive: 3, PreviewCacheMb: 40, PreviewCacheItems: 90,
                 ThumbnailsEnabled: true, SearchPageSize: 200,
                 ScanThreads: Math.Max(1, cores / 2), ReadBufferKb: 256,
                 HealthPollSeconds: 120, HealthPollActiveSeconds: 30,

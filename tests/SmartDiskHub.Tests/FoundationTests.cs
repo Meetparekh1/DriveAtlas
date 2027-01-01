@@ -265,7 +265,7 @@ public sealed class DatabaseTests : IAsyncLifetime
         using var compact=connection.CreateCommand();
         compact.CommandText="SELECT (SELECT COUNT(*) FROM catalogue_nodes),(SELECT COUNT(*) FROM catalogue_entries),user_version FROM pragma_user_version;";
         using var reader=compact.ExecuteReader(); Assert.True(reader.Read());
-        Assert.Equal(2,reader.GetInt64(0)); Assert.Equal(0,reader.GetInt64(1)); Assert.Equal(10,reader.GetInt64(2));
+        Assert.Equal(2,reader.GetInt64(0)); Assert.Equal(0,reader.GetInt64(1)); Assert.Equal(11,reader.GetInt64(2));
     }
     [Fact] public async Task FailedReplacementKeepsPreviousOfflineCatalogue()
     {

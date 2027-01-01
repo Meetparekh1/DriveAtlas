@@ -55,6 +55,7 @@ public sealed record LocalAppSettings(
     // Phase 4 Scaled VACUUM threshold settings
     public int VacuumMinFreelistMb { get; init; } = 50;
     public int VacuumMinFreelistPercent { get; init; } = 25;
+    public bool AllowLargeCatalogueDb { get; init; }
 
     // Phase 6 Window / Tray close behavior ("Tray" default or "Exit")
     public string CloseWindowAction { get; init; } = "Tray";

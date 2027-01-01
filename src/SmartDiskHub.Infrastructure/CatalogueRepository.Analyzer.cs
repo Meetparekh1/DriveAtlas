@@ -45,7 +45,11 @@ public sealed partial class CatalogueRepository
             using var rr=rootCmd.ExecuteReader();
             while(rr.Read())
             {
-                var label=string.IsNullOrWhiteSpace(rr.GetString(1))?rr.GetString(2):rr.GetString(1);
+                var rawLabel=rr.GetString(1).Trim();
+                var mount=rr.GetString(2).Trim().TrimEnd('\\');
+                var label=string.IsNullOrWhiteSpace(rawLabel)
+                    ? mount
+                    : !string.IsNullOrWhiteSpace(mount) ? $"{mount} {rawLabel}" : rawLabel;
                 rootLabels[rr.GetInt64(0)]=label;
             }
         }

@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-# Smart Disk HUB (DriveAtlas) — v1.0.0
+# Smart Disk HUB (DriveAtlas) — v1.0.4
 
 A fast, safety-first Windows desktop app built with **C# / .NET 10, WPF / XAML, MVVM, and SQLite** to help you organize, search, clean, verify, and protect every drive you own — even when external drives are unplugged.
 
@@ -36,11 +36,19 @@ A fast, safety-first Windows desktop app built with **C# / .NET 10, WPF / XAML, 
 | **Storage Cleaner** | Finds reclaimable temporary/cache files with age guards, lock checks, and preview dialogs before removal. |
 | **Drive Health & Activity** | WMI/SMART health monitoring with shared `HealthMonitor`, throttled temperature history logging, and live tray notifications. |
 | **Verified Transfers** | Copy queue with optional streaming SHA-256 + unbuffered readback verification, timestamp preservation, and orphaned temp-file recovery on startup. |
+| **Notification Center** | Live bell icon with unread count badge (`9+`), severity coloring, dynamic tooltip, filter pills (`All`, `Unread`, `Alerts`, `Info`), pinned drive health attention banner, active background operations, per-item unread dots, category tags, relative timestamps, copy details, dismiss (`×`), and click-to-navigate links. |
 | **Themes & Appearance** | Five themes (`Dark`, `Light`, `Glass`, `GlassDark`, `HighContrast`) with WCAG 4.5:1 contrast enforcement, customizable wallpapers (including the **Glass Light** default wallpaper), Dim (0–80%), Blur (0–40 px), Card Opacity (40–90%), and `FollowWindows` / `On` / `Off` transparency controls. |
 | **Unified Progress & Tray** | Centralized `ProgressStrip`, Windows taskbar progress bar, tray tooltip, and live navigation badges across all tools. |
 | **Stability & Recovery** | Global exception guard, redacted rolling logs (`5 × 2 MB`), crash-safe diagnostic `.zip` export, startup splash screen, `running.lock` detection, and automatic SQLite backups before recovery or migration. |
 
 ---
+
+## What's New in v1.0.4
+
+- **Enhanced Notification Center:** Upgraded the header bell icon and popover with unread count badge (`9+`), severity-tinted icon/badge, dynamic tooltip, filter pills (`All`, `Unread`, `Alerts`, `Info`), `Mark read` / `Clear` actions, pinned drive health attention banner, active background operations list, category badges, per-item unread indicators, relative timestamps (full date/time on hover), copy details, per-item dismiss (`×`), and click-to-navigate buttons.
+- **Version bumped to `1.0.4`:** Updated `Version`, `AssemblyVersion`, `FileVersion`, and `InformationalVersion` in `Directory.Build.props` so existing PCs clearly identify the upgrade.
+- **True Single-File Portable EXE:** Documented `-p:IncludeNativeLibrariesForSelfExtract=true` so all native WPF and SQLite DLLs are bundled inside the standalone executable.
+- **Setup Installer Wizard:** Built with Inno Setup 6 (`tools/Build-Installer.ps1`) to provide a full Windows installation wizard with shortcuts, Add/Remove Programs entry, and clean upgrades over older versions.
 
 ## What's New in v1.0.0
 
@@ -96,12 +104,15 @@ dotnet test SmartDiskHub.sln -c Release --no-build --no-restore
 dotnet run --project src/SmartDiskHub.Desktop -c Release --no-build
 ```
 
-To publish a **self-contained** single-file `win-x64` executable (no .NET runtime required for end users):
+To publish a **true self-contained** single-file `win-x64` executable (bundles all native WPF & SQLite DLLs, no .NET runtime required):
 ```powershell
-dotnet publish src/SmartDiskHub.Desktop/SmartDiskHub.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/win-x64
+dotnet publish src/SmartDiskHub.Desktop/SmartDiskHub.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/win-x64
 ```
 
-*(Note: Keep the adjacent `config/` folder next to `SmartDiskHub.exe` when distributing.)*
+To build the **Windows Setup Installer wizard** (requires Inno Setup 6):
+```powershell
+.\tools\Build-Installer.ps1 -OutputDirectory .\releases
+```
 
 ---
 

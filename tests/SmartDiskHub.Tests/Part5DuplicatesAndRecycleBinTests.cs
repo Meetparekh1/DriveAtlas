@@ -129,7 +129,7 @@ public sealed class Part5DuplicatesAndRecycleBinTests : IDisposable
         var repo = new CatalogueRepository(_dbPath, SqliteBudgetProfile.Low);
         var messenger = new WeakReferenceMessenger();
         var cat = new DriveCatalogueService(repo, new FakeDiscovery(), new FileCatalogueScanner(), _dbPath, messenger);
-        var coord = new DuplicateScanCoordinator(cat, messenger);
+        var coord = new DuplicateScanCoordinator(cat, messenger, featureFlags: new SmartDiskHub.Domain.FeatureFlags { SafeDeleteService = false });
 
         var df1 = new DuplicateFile("d1", "v1", "keep.txt", "keep.txt", size, dir, sha, true, LastWriteUtcTicks: File.GetLastWriteTimeUtc(f1).Ticks);
         var df2 = new DuplicateFile("d1", "v1", "dup.txt", "dup.txt", size, dir, sha, true, LastWriteUtcTicks: ticks2);

@@ -58,6 +58,7 @@ public partial class App : System.Windows.Application
         var logDir = Path.Combine(_stateDir, "logs");
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        RotateLegacyErrorsLog(_stateDir);
         _log = new AppLogService(logDir);
 
         var settingsStore = SettingsStore.Load(settingsPath, onSaveError: ex =>
@@ -379,7 +380,10 @@ public partial class App : System.Windows.Application
                     "Stop tasks and exit") ?? "Cancel";
 
                 if (choice == "Keep running in tray")
+                {
                     win.Hide();
+                    TrimMemoryOnHideToTray();
+                }
                 else if (choice == "Stop tasks and exit")
                     RequestExitAsync(fromTray: false).SafeFireAndForget(_log, context: "CloseExit");
                 return;
@@ -389,6 +393,7 @@ public partial class App : System.Windows.Application
             {
                 ce.Cancel = true;
                 win.Hide();
+                TrimMemoryOnHideToTray();
                 return;
             }
 
@@ -460,6 +465,34 @@ public partial class App : System.Windows.Application
         finally { Shutdown(); }
     }
 
+    private static void TrimMemoryOnHideToTray()
+    {
+        try
+        {
+            ShellPreviewService.ClearCache();
+            GC.Collect(1, GCCollectionMode.Optimized, blocking: false);
+        }
+        catch { }
+    }
+
+    private static void RotateLegacyErrorsLog(string stateDir)
+    {
+        const long maxBytes = 5L * 1024 * 1024; // 5 MB cap for legacy errors.log
+        try
+        {
+            var path = Path.Combine(stateDir, "errors.log");
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= maxBytes) return;
+            var backup = path + ".bak";
+            if (File.Exists(backup)) File.Delete(backup);
+            File.Move(path, backup);
+        }
+        catch
+        {
+            // Never block app startup on log rotation
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         if (_ownsSession && !string.IsNullOrEmpty(_stateDir))
@@ -486,6 +519,7 @@ public partial class App : System.Windows.Application
             _services = null;
             try
             {
+                // CatalogueRepository implements IAsyncDisposable only — must use DisposeAsync(), never synchronous Dispose().
                 Task.Run(async () => await sp.DisposeAsync()).Wait(TimeSpan.FromSeconds(5));
             }
             catch (Exception ex)
@@ -546,7 +580,12 @@ public partial class App : System.Windows.Application
             }
             else if (result == MessageBoxResult.No && _log is not null)
             {
-                try { Process.Start(new ProcessStartInfo("explorer.exe", _log.LogDirectory) { UseShellExecute = true }); } catch { }
+                try
+                {
+                    var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    Process.Start(new ProcessStartInfo(explorer, $"\"{_log.LogDirectory}\"") { UseShellExecute = false });
+                }
+                catch { }
             }
         }
         finally

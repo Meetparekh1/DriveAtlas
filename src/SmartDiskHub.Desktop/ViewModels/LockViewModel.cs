@@ -11,6 +11,8 @@ public sealed partial class LockViewModel : PageViewModelBase
     private readonly AppWorkspace _ws;
     private string _pin = "";
     private bool _isVerifying;
+    private int _failedAttempts;
+    private DateTimeOffset _lockoutUntilUtc = DateTimeOffset.MinValue;
 
     public override AppPage Page => AppPage.Lock;
     public override string PageTitle => "Lock";
@@ -98,16 +100,42 @@ public sealed partial class LockViewModel : PageViewModelBase
         var hasKnownLength = savedLen >= 4;
 
         // When exact PinLength is known, auto-verify only at ExpectedLength.
-        // For legacy PINs (PinLength == 0), allow up to 8 digits with explicit Enter/Submit
-        // and persist detected PinLength on successful unlock.
+        // For legacy PINs (PinLength == 0), require explicit Enter/Submit instead of
+        // auto-verifying each digit (avoids a length oracle and redundant PBKDF2 work).
         if (hasKnownLength && _pin.Length >= ExpectedLength)
         {
             await VerifyPinAsync(_pin, persistLength: false);
         }
-        else if (!hasKnownLength && _pin.Length >= 4)
+    }
+
+    private bool IsLockedOut(out string message)
+    {
+        var remaining = _lockoutUntilUtc - DateTimeOffset.UtcNow;
+        if (remaining > TimeSpan.Zero)
         {
-            await VerifyPinAsync(_pin, persistLength: true, showErrorIfWrong: _pin.Length >= 8);
+            var secs = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+            message = $"Too many failed attempts. Try again in {secs}s.";
+            return true;
         }
+        message = "";
+        return false;
+    }
+
+    private void RecordFailedAttempt()
+    {
+        _failedAttempts++;
+        if (_failedAttempts >= 5)
+        {
+            var shift = Math.Min(_failedAttempts - 5, 4);
+            var seconds = Math.Min(60, 5 * (1 << shift)); // 5s, 10s, 20s, 40s, 60s
+            _lockoutUntilUtc = DateTimeOffset.UtcNow.AddSeconds(seconds);
+        }
+    }
+
+    private void ResetLockout()
+    {
+        _failedAttempts = 0;
+        _lockoutUntilUtc = DateTimeOffset.MinValue;
     }
 
     private async Task TrySubmitLegacyPinAsync()
@@ -119,6 +147,14 @@ public sealed partial class LockViewModel : PageViewModelBase
     private async Task VerifyPinAsync(string candidate, bool persistLength, bool showErrorIfWrong = true)
     {
         if (_isVerifying) return;
+        if (IsLockedOut(out var lockMsg))
+        {
+            ErrorText = lockMsg;
+            _pin = "";
+            EnteredCount = 0;
+            RebuildDots();
+            return;
+        }
         _isVerifying = true;
         IsVerifyingState = true;
         try
@@ -127,6 +163,7 @@ public sealed partial class LockViewModel : PageViewModelBase
             var ok = await Task.Run(() => settings.Verify(candidate));
             if (ok)
             {
+                ResetLockout();
                 if (persistLength && settings.PinLength < 4)
                 {
                     _ws.SettingsStore.Update(settings with { PinLength = candidate.Length });
@@ -141,7 +178,8 @@ public sealed partial class LockViewModel : PageViewModelBase
 
             if (showErrorIfWrong)
             {
-                ErrorText = "Incorrect PIN. Try again.";
+                RecordFailedAttempt();
+                ErrorText = IsLockedOut(out var afterMsg) ? afterMsg : "Incorrect PIN. Try again.";
                 _pin = "";
                 EnteredCount = 0;
                 RebuildDots();
@@ -166,6 +204,12 @@ public sealed partial class LockViewModel : PageViewModelBase
     private async Task TryUnlockPasswordAsync()
     {
         if (_isVerifying || string.IsNullOrEmpty(PasswordText)) return;
+        if (IsLockedOut(out var lockMsg))
+        {
+            ErrorText = lockMsg;
+            PasswordText = "";
+            return;
+        }
         var candidate = PasswordText;
         _isVerifying = true;
         IsVerifyingState = true;
@@ -176,13 +220,15 @@ public sealed partial class LockViewModel : PageViewModelBase
             var ok = await Task.Run(() => settings.Verify(candidate));
             if (ok)
             {
+                ResetLockout();
                 PasswordText = "";
                 ErrorText = "";
                 Unlocked?.Invoke();
             }
             else
             {
-                ErrorText = "Incorrect password. Try again.";
+                RecordFailedAttempt();
+                ErrorText = IsLockedOut(out var afterMsg) ? afterMsg : "Incorrect password. Try again.";
                 PasswordText = "";
             }
         }

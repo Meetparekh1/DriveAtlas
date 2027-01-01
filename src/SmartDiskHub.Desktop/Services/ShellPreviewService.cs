@@ -29,6 +29,7 @@ public static class ShellPreviewService
     private static long _maxBytes = 32L * 1024 * 1024;
     private static long _currentBytes;
     private static bool _thumbnailsEnabled = true;
+    private static int _maxDecodePx = 320;
 
     public static void ConfigureLimits(int maxItems, int maxMb, bool thumbnailsEnabled)
     {
@@ -37,6 +38,7 @@ public static class ShellPreviewService
             _maxItems = Math.Max(1, maxItems);
             _maxBytes = Math.Max(1L, maxMb) * 1024 * 1024;
             _thumbnailsEnabled = thumbnailsEnabled;
+            _maxDecodePx = maxMb <= 16 ? 240 : maxMb <= 48 ? 320 : 400;
             TrimLocked();
         }
     }
@@ -160,11 +162,29 @@ public static class ShellPreviewService
         try
         {
             if (!File.Exists(path)) return null;
+            int maxPx;
+            lock (CacheLock) { maxPx = _maxDecodePx; }
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int? decodeW = null, decodeH = null;
+            try
+            {
+                var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                if (decoder.Frames.Count > 0)
+                {
+                    var frame = decoder.Frames[0];
+                    if (frame.PixelHeight > frame.PixelWidth)
+                        decodeH = Math.Min(frame.PixelHeight, maxPx);
+                    else
+                        decodeW = Math.Min(frame.PixelWidth, maxPx);
+                }
+            }
+            catch { decodeW = maxPx; }
+            stream.Position = 0;
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.CacheOption = BitmapCacheOption.OnLoad;
-            bi.DecodePixelWidth = 480;
+            if (decodeH.HasValue) bi.DecodePixelHeight = decodeH.Value;
+            else bi.DecodePixelWidth = decodeW ?? maxPx;
             bi.StreamSource = stream;
             bi.EndInit();
             bi.Freeze();

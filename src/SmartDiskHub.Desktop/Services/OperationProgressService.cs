@@ -40,6 +40,7 @@ public sealed partial class OperationProgressService : ObservableObject
 
     public event Action? OperationsChanged;
     public Action<string, string>? ShowErrorDetailsCallback { get; set; }
+    public bool SynchronousDispatch { get; set; }
 
     public int ActiveCount => _operations.Values.Count(o => o.IsActive);
     public bool HasActive => ActiveCount > 0;
@@ -107,13 +108,19 @@ public sealed partial class OperationProgressService : ObservableObject
     public OperationProgress? GetForPage(AppPage page) =>
         _operations.Values.FirstOrDefault(o => o.Page == page && (o.IsActive || o.IsError));
 
+    public IReadOnlyList<OperationProgress> GetActiveOperations() =>
+        _operations.Values.Where(o => o.IsActive || o.IsError).OrderByDescending(o => o.IsError).ThenBy(o => o.StageLabel).ToList();
+
     private void RefreshPrimary()
     {
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted)
+        if (!SynchronousDispatch)
         {
-            dispatcher.BeginInvoke(RefreshPrimary);
-            return;
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted && dispatcher.Thread.IsAlive)
+            {
+                dispatcher.BeginInvoke(RefreshPrimary);
+                return;
+            }
         }
 
         var active = _operations.Values.FirstOrDefault(o => o.IsActive)

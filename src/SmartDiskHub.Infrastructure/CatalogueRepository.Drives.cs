@@ -58,6 +58,14 @@ public sealed partial class CatalogueRepository
         command.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
         tx.Commit();
+        // Reclaim space gradually and truncate WAL after forgetting a drive/volume.
+        try
+        {
+            using var reclaim = connection.CreateCommand();
+            reclaim.CommandText = "PRAGMA incremental_vacuum(200); PRAGMA wal_checkpoint(TRUNCATE);";
+            reclaim.ExecuteNonQuery();
+        }
+        catch { }
         return Task.CompletedTask;
     },token);
 }

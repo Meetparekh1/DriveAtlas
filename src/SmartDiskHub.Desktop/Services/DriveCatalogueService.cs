@@ -52,6 +52,9 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
     public IDriveDiscovery Discovery => _discovery;
     public string DatabasePath { get; }
     public LocalAppSettings Policy { get; set; } = new();
+    public const long LargeDbConsentThresholdBytes = 400L * 1024 * 1024;
+    public Func<string, string, string, string, string?, string?>? PromptCallback { get; set; }
+    public Action<bool>? OnAllowLargeDbChanged { get; set; }
     public bool IsInitialized => _initialized;
     public IReadOnlyList<DriveRow> AllDrives => _all;
     public IReadOnlyList<IndexedVolume> IndexedVolumes => _indexed;
@@ -130,6 +133,8 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
                 return;
             }
             if (_discovery is WindowsDriveDiscovery windows) windows.SkipSleeping = Policy.SkipSleeping;
+            // Drive letters can be reassigned across swapped external drives; drop cached volume info before re-discovering.
+            WindowsStorageTopology.ClearVolumeInfoCache();
             Status = "Reading device information. Saved file catalogues remain available.";
             _all = (await new RefreshCatalogue(_discovery, _repository).ExecuteAsync(_lifetime.Token)).ToArray();
             foreach (var added in _all.Where(row => row.Online && row.Match.Kind == MatchKind.New && row.Saved is not null))
@@ -228,6 +233,30 @@ public sealed partial class DriveCatalogueService : ObservableObject, IDisposabl
     public async Task<bool> IndexAsync(DriveRowViewModel row)
     {
         if (Busy || row.Source.Saved is null || !row.Source.Online) return false;
+        if (!Policy.AllowLargeCatalogueDb && _repository is CatalogueRepository sizeRepo)
+        {
+            var currentBytes = sizeRepo.GetTotalDiskBytes();
+            if (currentBytes >= LargeDbConsentThresholdBytes)
+            {
+                var sizeMb = currentBytes / (1024.0 * 1024.0);
+                var choice = PromptCallback?.Invoke(
+                    "Catalogue database is over 400 MB",
+                    $"Your catalogue database is currently {sizeMb:N0} MB (including WAL).\n\n" +
+                    "Allow Smart Disk HUB to grow the database beyond 400 MB to continue indexing? " +
+                    "You can also run Compact Catalogue in Settings to reclaim unused space first.",
+                    "Cancel",
+                    "Allow 400+ MB",
+                    null);
+                if (choice != "Allow 400+ MB")
+                {
+                    Status = $"Indexing paused — database is {sizeMb:N0} MB. Run Compact in Settings or allow >400 MB.";
+                    _messenger.Send(new ToastMessage("Database size limit", Status, "warn"));
+                    return false;
+                }
+                Policy = Policy with { AllowLargeCatalogueDb = true };
+                OnAllowLargeDbChanged?.Invoke(true);
+            }
+        }
         Busy = true;
         Indexing = true;
         bool succeeded = false;

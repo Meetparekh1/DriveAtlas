@@ -35,6 +35,7 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
     [ObservableProperty] private bool _ruleOnlyOver100Mb;
     [ObservableProperty] private bool _canDeleteSelectedGroup;
     [ObservableProperty] private bool _needsVerification;
+    [ObservableProperty] private bool _needsIndexing;
     [ObservableProperty] private string _estimatedScanTime = "Estimated: ~10–30 sec depending on drive size";
 
     public RangeObservableCollection<DuplicateGroupViewModel> FilteredGroups { get; } = [];
@@ -48,6 +49,10 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
     public IRelayCommand KeepShortestCommand { get; }
     public IAsyncRelayCommand MoveSelectedToBinCommand { get; }
     public IRelayCommand OpenCompareCommand { get; }
+    public IAsyncRelayCommand IndexNowCommand { get; }
+    public IRelayCommand<DuplicateFileRow> OpenFileFolderCommand { get; }
+    public IRelayCommand OpenSelectedGroupFolderCommand { get; }
+    public IRelayCommand ToggleFileSelectionCommand { get; }
 
     public DuplicatesViewModel(AppWorkspace ws)
     {
@@ -88,6 +93,17 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
         });
         MoveSelectedToBinCommand = new AsyncRelayCommand(MoveToBinAsync, () => CanDeleteSelectedGroup);
         OpenCompareCommand = new RelayCommand(() => _ws.Navigation.Navigate(AppPage.Compare));
+        IndexNowCommand = new AsyncRelayCommand(IndexConnectedDrivesAsync);
+        OpenFileFolderCommand = new RelayCommand<DuplicateFileRow>(OpenFileFolder);
+        OpenSelectedGroupFolderCommand = new RelayCommand(() =>
+        {
+            var g = _ws.Duplicates.SelectedDuplicateGroup;
+            if (g is null) return;
+            g.EnsureFilesLoaded();
+            var target = g.Files.FirstOrDefault(f => f.Selected) ?? g.Files.FirstOrDefault();
+            if (target is not null) OpenFileFolder(target);
+        });
+        ToggleFileSelectionCommand = new RelayCommand(UpdateSelectionTotals);
 
         TopBarActions.Add(new("Compare folders", "IconCompare", OpenCompareCommand));
         TopBarActions.Add(new("Rescan", "IconRefresh", RescanCommand, IsPrimary: true));
@@ -100,12 +116,54 @@ public sealed partial class DuplicatesViewModel : PageViewModelBase
                 d.Selected = msg.DriveId is null || d.Id == msg.DriveId;
         });
         _ws.Messenger.Register<DuplicatesViewModel, DuplicatesUpdatedMessage>(this, (r, _) => r.RebuildGroups());
+        _ws.Messenger.Register<DuplicatesViewModel, DrivesUpdatedMessage>(this, (r, _) => r.NeedsIndexing = r._ws.Duplicates.DuplicateDrives.Count == 0);
         _ws.Duplicates.PropertyChanged += OnDuplicatesPropertyChanged;
 
         UpdateModeEstimate();
         _ws.Duplicates.SkipSystemAndHidden = RuleSkipSystem;
         _ws.Duplicates.AutoKeepNewest = RuleKeepNewest;
+        NeedsIndexing = _ws.Duplicates.DuplicateDrives.Count == 0;
         RebuildGroups();
+    }
+
+    private void OpenFileFolder(DuplicateFileRow? row)
+    {
+        if (row is null || string.IsNullOrWhiteSpace(row.Location)) return;
+        try
+        {
+            var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            var path = row.Location;
+            if (System.IO.File.Exists(path))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"/select,\"{path}\"") { UseShellExecute = false });
+                return;
+            }
+            var dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir) && System.IO.Directory.Exists(dir))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"\"{dir}\"") { UseShellExecute = false });
+                return;
+            }
+            _ws.Toasts.Show("File not found", $"Could not locate {path}. The drive may be disconnected.", "warn");
+        }
+        catch (Exception ex)
+        {
+            _ws.Toasts.Show("Explorer error", ex.Message, "error");
+        }
+    }
+
+    private async Task IndexConnectedDrivesAsync()
+    {
+        var targets = _ws.Catalogue.Rows.Where(r => r.CanIndex && r.Source.Online).ToList();
+        if (targets.Count == 0)
+        {
+            _ws.Navigation.Navigate(AppPage.Drives);
+            return;
+        }
+        foreach (var row in targets)
+            await _ws.Catalogue.IndexAsync(row);
+        _ws.Duplicates.RefreshDuplicateDrives();
+        NeedsIndexing = _ws.Duplicates.DuplicateDrives.Count == 0;
     }
 
     private void OnDuplicatesPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

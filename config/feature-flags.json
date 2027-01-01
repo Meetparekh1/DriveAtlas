@@ -1,5 +1,5 @@
 {
-  "SafeDeleteService": false,
+  "SafeDeleteService": true,
   "ScaledVacuum": false,
   "BatchedDeleteLog": false,
   "SinglePassVerifiedCopy": false,

@@ -79,7 +79,12 @@
     "ProgramData",
     "Recovery",
     "PerfLogs",
-    "$WinREAgent"
+    "$WinREAgent",
+    "WinSxS",
+    "Cache",
+    "Code Cache",
+    "Temp",
+    "Packages"
   ],
   "defaultWindowsSystemExcludedFolders": [
     "$Recycle.Bin",

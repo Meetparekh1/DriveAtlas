@@ -53,12 +53,14 @@ public static class DatabaseMigrationRunner
         var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff");
         var backupPath = Path.Combine(backupsDir, $"pre-migration-{currentVersion}-{stamp}.db");
 
-        File.Copy(dbPath, backupPath, overwrite: false);
-        foreach (var suffix in new[] { "-wal", "-shm" })
+        // Use SQLite online backup API for a transactionally consistent snapshot (safe under WAL mode).
+        // Pooling = false ensures file handles are released immediately on dispose.
+        using (var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+        using (var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString()))
         {
-            var sidecar = dbPath + suffix;
-            if (File.Exists(sidecar))
-                File.Copy(sidecar, backupPath + suffix, overwrite: false);
+            source.Open();
+            destination.Open();
+            source.BackupDatabase(destination);
         }
 
         log?.Invoke($"Created pre-migration backup '{backupPath}'.");

@@ -120,6 +120,7 @@ public sealed partial class CatalogueRepository
                 parent=folder.Id;
                 return true;
             }
+            long entryDelta=0;
             using var remove=connection.CreateCommand(); remove.Transaction=tx;
             remove.CommandText="DELETE FROM catalogue_nodes WHERE id=$id;";
             var removeId=remove.Parameters.Add("$id",SqliteType.Integer);
@@ -131,19 +132,20 @@ public sealed partial class CatalogueRepository
                 if(Find(parent,path[(separator+1)..]) is not { } node) continue;
                 if(node.Kind==CatalogueItemKind.Folder) return Task.CompletedTask;
                 removeId.Value=node.Id;
-                remove.ExecuteNonQuery();
+                entryDelta-=remove.ExecuteNonQuery();
             }
             using var upsert=connection.CreateCommand(); upsert.Transaction=tx;
             upsert.CommandText="""
-                INSERT INTO catalogue_nodes(id,root_id,parent_id,generation,name,name_norm,kind,size,modified_at,detail,last_seen_scan)
-                VALUES($id,$root,$parent,$generation,$name,$nameNorm,$kind,$size,$modified,$detail,$generation)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_norm=excluded.name_norm,kind=excluded.kind,size=excluded.size,modified_at=excluded.modified_at,detail=excluded.detail;
+                INSERT INTO catalogue_nodes(id,root_id,parent_id,generation,name,name_norm,extension,kind,size,modified_at,detail,last_seen_scan)
+                VALUES($id,$root,$parent,$generation,$name,$nameNorm,$ext,$kind,$size,$modified,$detail,$generation)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_norm=excluded.name_norm,extension=excluded.extension,kind=excluded.kind,size=excluded.size,modified_at=excluded.modified_at,detail=excluded.detail;
                 """;
             upsert.Parameters.AddWithValue("$root",rootId); upsert.Parameters.AddWithValue("$generation",generation);
             var id=upsert.Parameters.Add("$id",SqliteType.Integer);
             var parentId=upsert.Parameters.Add("$parent",SqliteType.Integer);
             var name=upsert.Parameters.Add("$name",SqliteType.Text);
             var nameNorm=upsert.Parameters.Add("$nameNorm",SqliteType.Text);
+            var ext=upsert.Parameters.Add("$ext",SqliteType.Text);
             var kind=upsert.Parameters.Add("$kind",SqliteType.Integer);
             var size=upsert.Parameters.Add("$size",SqliteType.Integer);
             var modified=upsert.Parameters.Add("$modified",SqliteType.Integer);
@@ -154,34 +156,44 @@ public sealed partial class CatalogueRepository
                 if(!Resolve(entry.ParentPath,out var parent)) return Task.CompletedTask;
                 var node=Find(parent,entry.Name);
                 if((node?.Kind==CatalogueItemKind.Folder)!=(entry.Kind==CatalogueItemKind.Folder)) return Task.CompletedTask;
+                var isNew=node is null;
                 id.Value=(object?)node?.Id??DBNull.Value; parentId.Value=(object?)parent??DBNull.Value;
-                name.Value=entry.Name; nameNorm.Value=entry.Name.ToLowerInvariant(); kind.Value=(int)entry.Kind; size.Value=entry.Size;
+                name.Value=entry.Name; nameNorm.Value=entry.Name.ToLowerInvariant();
+                ext.Value=entry.Kind==CatalogueItemKind.File?NormalizeExtension(entry.Name):string.Empty;
+                kind.Value=(int)entry.Kind; size.Value=entry.Size;
                 modified.Value=entry.ModifiedAt.ToUnixTimeSeconds(); detail.Value=(object?)entry.IssueDetail??DBNull.Value;
                 upsert.ExecuteNonQuery();
+                if(isNew) entryDelta++;
             }
-            using var invalidate=connection.CreateCommand();
-            invalidate.Transaction=tx;
-            invalidate.CommandText="DELETE FROM duplicate_verification WHERE drive_id=$drive AND volume_key=$volume AND relative_path=$path;";
-            BindVolume(invalidate,volume);
-            var changedPath=invalidate.Parameters.Add("$path",SqliteType.Text);
-            foreach(var changed in changes.Deletes.Concat(changes.Upserts.Select(e=>e.RelativePath)))
+            var changedPaths=changes.Deletes.Concat(changes.Upserts.Select(e=>e.RelativePath)).Distinct(StringComparer.Ordinal).ToList();
+            const int deleteBatchSize=500;
+            for(var i=0;i<changedPaths.Count;i+=deleteBatchSize)
             {
                 token.ThrowIfCancellationRequested();
-                changedPath.Value=changed;
+                var batchCount=Math.Min(deleteBatchSize,changedPaths.Count-i);
+                using var invalidate=connection.CreateCommand();
+                invalidate.Transaction=tx;
+                var placeholders=new string[batchCount];
+                for(var j=0;j<batchCount;j++)
+                {
+                    var paramName=$"$p{j}";
+                    placeholders[j]=paramName;
+                    invalidate.Parameters.AddWithValue(paramName,changedPaths[i+j]);
+                }
+                BindVolume(invalidate,volume);
+                invalidate.CommandText=$"DELETE FROM duplicate_verification WHERE drive_id=$drive AND volume_key=$volume AND relative_path IN ({string.Join(',',placeholders)});";
                 invalidate.ExecuteNonQuery();
             }
             using var header=connection.CreateCommand(); header.Transaction=tx;
             header.CommandText="""
                 UPDATE indexed_volumes SET label=$label,last_mount_point=$mount,indexed_at=$indexed,
-                  entry_count=CASE WHEN $changed THEN (SELECT COUNT(*) FROM catalogue_nodes WHERE root_id=$root AND generation=$generation)
-                    ELSE entry_count END
+                  entry_count=MAX(0,entry_count+$delta)
                 WHERE drive_id=$drive AND volume_key=$volume;
                 """;
             BindVolume(header,volume);
             header.Parameters.AddWithValue("$label",volume.Label); header.Parameters.AddWithValue("$mount",volume.LastMountPoint);
             header.Parameters.AddWithValue("$indexed",volume.IndexedAt.ToString("O"));
-            header.Parameters.AddWithValue("$changed",changes.Upserts.Count+changes.Deletes.Count!=0);
-            header.Parameters.AddWithValue("$root",rootId); header.Parameters.AddWithValue("$generation",generation);
+            header.Parameters.AddWithValue("$delta",entryDelta);
             header.ExecuteNonQuery();
             WriteUsnCheckpoint(connection,tx,rootId,generation,changes.Checkpoint);
             token.ThrowIfCancellationRequested();

@@ -69,6 +69,7 @@ public sealed partial class CatalogueRepository
             command.CommandText="VACUUM INTO $destination;";
             command.Parameters.AddWithValue("$destination",destination);
             command.ExecuteNonQuery();
+            PruneOldBackups(Path.GetDirectoryName(destination));
         }
         catch
         {
@@ -77,5 +78,26 @@ public sealed partial class CatalogueRepository
             catch(UnauthorizedAccessException) { }
             throw;
         }
+    }
+
+    private static void PruneOldBackups(string? backupDir, int keepLatest = 2)
+    {
+        if (string.IsNullOrWhiteSpace(backupDir) || !Directory.Exists(backupDir)) return;
+        try
+        {
+            var files = new DirectoryInfo(backupDir)
+                .GetFiles("*.db")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Skip(keepLatest)
+                .ToList();
+            foreach (var old in files)
+            {
+                try { old.Delete(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

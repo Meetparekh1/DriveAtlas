@@ -18,8 +18,14 @@ public static class WindowsStorageTopology
     private const int PropertyStandardQuery = 0;
     private const int BusTypeUsb = 7;
 
+    // Keyed strictly by Volume GUID (\\?\Volume{...}\) — never by reusable drive letters (E:\, G:\).
     private static readonly ConcurrentDictionary<string, (string FsName, uint Serial)> VolumeInfoCache =
         new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Clears the cached volume filesystem/serial metadata (call on hot-plug or drive refresh).
+    /// </summary>
+    public static void ClearVolumeInfoCache() => VolumeInfoCache.Clear();
 
     /// <summary>
     /// Allows >1 concurrent reader ONLY when the underlying device reports no seek penalty
@@ -74,14 +80,33 @@ public static class WindowsStorageTopology
         if (string.IsNullOrWhiteSpace(root)) return ("", 0);
         if (!root.EndsWith('\\')) root += '\\';
 
-        return VolumeInfoCache.GetOrAdd(root, static r =>
+        // If already a Volume GUID path, it is safe to cache by GUID.
+        if (root.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
         {
-            var fs = new StringBuilder(64);
-            var vol = new StringBuilder(261);
-            if (GetVolumeInformationW(r, vol, vol.Capacity, out var serial, out _, out _, fs, fs.Capacity))
-                return (fs.ToString(), serial);
-            return ("", 0u);
-        });
+            return VolumeInfoCache.GetOrAdd(root, static r => QueryVolumeInfo(r));
+        }
+
+        // For drive letters (which Windows reuses across swapped external drives), resolve the
+        // current Volume GUID so Drive X's metadata is never returned for Drive Z on the same letter.
+        var guidBuf = new StringBuilder(128);
+        if (GetVolumeNameForVolumeMountPointW(root, guidBuf, guidBuf.Capacity))
+        {
+            var volumeGuid = guidBuf.ToString();
+            if (!string.IsNullOrWhiteSpace(volumeGuid))
+                return VolumeInfoCache.GetOrAdd(volumeGuid, static g => QueryVolumeInfo(g));
+        }
+
+        // Fallback: query directly without caching by drive letter.
+        return QueryVolumeInfo(root);
+    }
+
+    private static (string FsName, uint Serial) QueryVolumeInfo(string root)
+    {
+        var fs = new StringBuilder(64);
+        var vol = new StringBuilder(261);
+        if (GetVolumeInformationW(root, vol, vol.Capacity, out var serial, out _, out _, fs, fs.Capacity))
+            return (fs.ToString(), serial);
+        return ("", 0u);
     }
 
     public static bool TryGetHashCacheIdentity(
@@ -215,6 +240,13 @@ public static class WindowsStorageTopology
     private static extern bool GetFileInformationByHandle(
         SafeFileHandle hFile,
         out ByHandleFileInformation lpFileInformation);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPointW(
+        string lpszVolumeMountPoint,
+        StringBuilder lpszVolumeName,
+        int cchBufferLength);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

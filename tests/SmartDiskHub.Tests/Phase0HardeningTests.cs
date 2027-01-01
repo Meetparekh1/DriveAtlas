@@ -22,10 +22,10 @@ public sealed class Phase0HardeningTests : IDisposable
     }
 
     [Fact]
-    public void FeatureFlags_Default_AllFalse()
+    public void FeatureFlags_Default_SafeDeleteEnabledOthersFalse()
     {
         var flags = FeatureFlags.Default;
-        Assert.False(flags.SafeDeleteService);
+        Assert.True(flags.SafeDeleteService);
         Assert.False(flags.ScaledVacuum);
         Assert.False(flags.BatchedDeleteLog);
         Assert.False(flags.SinglePassVerifiedCopy);
@@ -173,8 +173,14 @@ public sealed class Phase0HardeningTests : IDisposable
         var backupsDir = Path.Combine(_tempDir, "backups");
         Assert.True(Directory.Exists(backupsDir));
         var backupDb = Assert.Single(Directory.GetFiles(backupsDir, "pre-migration-1-*.db"));
-        Assert.True(File.Exists(backupDb + "-wal"));
-        Assert.True(File.Exists(backupDb + "-shm"));
+        Assert.True(new FileInfo(backupDb).Length > 0);
+        // Online backup consolidates committed + WAL state into a single consistent DB file.
+        using (var verifyConn = OpenDb(backupDb))
+        using (var cmd = verifyConn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(1) FROM legacy_table;";
+            Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+        }
     }
 
     [Fact]

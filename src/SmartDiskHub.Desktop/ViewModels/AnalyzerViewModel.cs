@@ -138,6 +138,11 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
 
         _ws.Messenger.Register<AnalyzerViewModel, DriveScopeChangedMessage>(this, (r, msg) =>
         {
+            if (r._ws.DriveScope.Current.IsAll && r._ws.Navigation.CurrentPage == AppPage.Analyzer)
+            {
+                r._ws.DriveScope.EnsureSingleDriveSelected();
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(msg.MountPoint))
             {
                 r._backStack.Clear();
@@ -168,9 +173,10 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
 
     public override void OnNavigatedTo(string? parameter = null)
     {
-        if (string.IsNullOrWhiteSpace(CurrentPath))
-        {
+        if (_ws.DriveScope.Current.IsAll)
             _ws.DriveScope.EnsureSingleDriveSelected();
+        if (string.IsNullOrWhiteSpace(CurrentPath) || (_ws.DriveScope.Current.MountPoint is string mp && !string.Equals(Path.GetPathRoot(CurrentPath), Path.GetPathRoot(mp), StringComparison.OrdinalIgnoreCase) && !Directory.Exists(CurrentPath)))
+        {
             CurrentPath = _ws.DriveScope.Current.MountPoint ?? "";
         }
         if (!_hasAnalyzedOnce && !string.IsNullOrWhiteSpace(CurrentPath))
@@ -378,11 +384,21 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
             }
             else
             {
+                _ws.DriveScope.EnsureSingleDriveSelected();
                 var scope = _ws.DriveScope.Current;
                 var analysis = await _ws.Catalogue.AnalyzeStorageAsync(scope.DriveId, scope.VolumeKey, ShowSystemFiles, CancellationToken.None);
                 var folders = analysis?.TopFolders ?? [];
                 var total = Math.Max(1, folders.Sum(f => f.TotalBytes));
                 _driveTotalSize = total;
+                _driveUsedSize = folders.Sum(f => f.TotalBytes);
+                _driveFreeSize = 0;
+                (KpiUsedValue, KpiUsedUnit) = SizeFormatter.Split(_driveUsedSize);
+                DriveUsageSummary = scope.IsAll
+                    ? $"Indexed total {SizeFormatter.Format(_driveUsedSize)} (no single drive selected)"
+                    : $"Offline catalogue snapshot · {SizeFormatter.Format(_driveUsedSize)} indexed";
+                Subtitle = scope.IsAll
+                    ? "Connect or select a single drive to inspect live disk usage."
+                    : $"Showing saved catalogue for {scope.Label} (currently offline).";
                 _cachedUserNodes = folders.Select(f =>
                 {
                     var pct = f.TotalBytes * 100.0 / total;
@@ -560,6 +576,18 @@ public sealed partial class AnalyzerViewModel : PageViewModelBase
             ? $"{target.OldFilesCount:N0} files · {SizeFormatter.Format(target.OldFilesBytes)}"
             : "None (> 1 yr)";
         CanActOnDetail = !target.IsSystem;
+    }
+
+    public override void OnNavigatedFrom()
+    {
+        base.OnNavigatedFrom();
+        if (string.Equals(_ws.Settings.PerformanceMode, "Low", StringComparison.OrdinalIgnoreCase))
+        {
+            _cachedUserNodes.Clear();
+            _cachedAllTopFiles.Clear();
+            _cachedSystemNode = null;
+            _hasAnalyzedOnce = false;
+        }
     }
 
     public override void OnEvictedFromCache()

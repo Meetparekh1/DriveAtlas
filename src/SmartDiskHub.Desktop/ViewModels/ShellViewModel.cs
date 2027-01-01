@@ -36,11 +36,17 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private bool _showDriveSwitcher = true;
     [ObservableProperty] private bool _hasPageLoadError;
     [ObservableProperty] private string _pageLoadErrorDetails = "";
+    [ObservableProperty] private string _bellTooltip = "No unread notifications";
+    [ObservableProperty] private bool _hasActiveOperations;
+    [ObservableProperty] private bool _hasDriveAttention;
+    [ObservableProperty] private string _driveAttentionSummary = "All drives healthy";
+    [ObservableProperty] private string _driveAttentionTone = "ok";
 
     public ObservableCollection<NavItemVm> HubNav { get; } = [];
     public ObservableCollection<NavItemVm> UtilitiesNav { get; } = [];
     public ObservableCollection<NavItemVm> MaintenanceNav { get; } = [];
     public ObservableCollection<DriveScopeOption> ScopeOptions { get; } = [];
+    public ObservableCollection<OperationProgress> ActiveOperations { get; } = [];
     public ToastService Toasts => _ws.Toasts;
     public OperationProgressService Progress => _ws.Progress;
 
@@ -54,6 +60,12 @@ public sealed partial class ShellViewModel : ObservableObject
     public IRelayCommand ToggleNotificationsCommand { get; }
     public IRelayCommand ClearNotificationsCommand { get; }
     public IRelayCommand CloseNotificationsCommand { get; }
+    public IRelayCommand MarkAllNotificationsReadCommand { get; }
+    public IRelayCommand<string> SetNotificationFilterCommand { get; }
+    public IRelayCommand<ToastItem> DismissNotificationCommand { get; }
+    public IRelayCommand<ToastItem> CopyNotificationCommand { get; }
+    public IRelayCommand<ToastItem> OpenNotificationTargetCommand { get; }
+    public IRelayCommand OpenHealthCommand { get; }
     public IRelayCommand<DriveScopeOption> SelectScopeCommand { get; }
     public IRelayCommand CopyPageLoadErrorCommand { get; }
     public IRelayCommand DismissPageLoadErrorCommand { get; }
@@ -79,10 +91,55 @@ public sealed partial class ShellViewModel : ObservableObject
         ToggleNotificationsCommand = new RelayCommand(() =>
         {
             IsNotificationsOpen = !IsNotificationsOpen;
-            if (IsNotificationsOpen) _ws.Toasts.MarkAllRead();
+            if (IsNotificationsOpen)
+            {
+                _ws.Toasts.RefreshTimestamps();
+                RefreshNotificationCenter();
+            }
         });
-        ClearNotificationsCommand = new RelayCommand(() => _ws.Toasts.ClearHistory());
+        ClearNotificationsCommand = new RelayCommand(() =>
+        {
+            _ws.Toasts.ClearHistory();
+            RefreshNotificationCenter();
+        });
         CloseNotificationsCommand = new RelayCommand(() => IsNotificationsOpen = false);
+        MarkAllNotificationsReadCommand = new RelayCommand(() =>
+        {
+            _ws.Toasts.MarkAllRead();
+            RefreshNotificationCenter();
+        });
+        SetNotificationFilterCommand = new RelayCommand<string>(filter =>
+        {
+            _ws.Toasts.SetFilter(filter ?? "All");
+        });
+        DismissNotificationCommand = new RelayCommand<ToastItem>(item =>
+        {
+            _ws.Toasts.DismissItem(item);
+            RefreshNotificationCenter();
+        });
+        CopyNotificationCommand = new RelayCommand<ToastItem>(item =>
+        {
+            if (item is null) return;
+            try
+            {
+                System.Windows.Clipboard.SetText($"{item.Title}\n{item.Detail}\n{item.FullTimeText}");
+                _ws.Toasts.Show("Copied", "Notification details copied to clipboard.", "ok", "System");
+            }
+            catch { }
+        });
+        OpenNotificationTargetCommand = new RelayCommand<ToastItem>(item =>
+        {
+            if (item?.TargetPage is AppPage page)
+            {
+                IsNotificationsOpen = false;
+                _nav.Navigate(page);
+            }
+        });
+        OpenHealthCommand = new RelayCommand(() =>
+        {
+            IsNotificationsOpen = false;
+            _nav.Navigate(AppPage.Health);
+        });
         SelectScopeCommand = new RelayCommand<DriveScopeOption>(opt =>
         {
             if (opt is not null) _scope.Select(opt);
@@ -133,9 +190,19 @@ public sealed partial class ShellViewModel : ObservableObject
             if (e.PropertyName is nameof(TransferCoordinator.CopyRunning))
                 RebuildNav();
         };
-        _ws.Progress.OperationsChanged += () => System.Windows.Application.Current?.Dispatcher.InvokeAsync(RebuildNav);
+        _ws.Progress.OperationsChanged += () => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+        {
+            RebuildNav();
+            RefreshNotificationCenter();
+        });
+        _ws.Toasts.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ToastService.UnreadCount) or nameof(ToastService.TotalCount) or nameof(ToastService.HighestUnreadTone))
+                RefreshNotificationCenter();
+        };
 
         UpdateStatusLine();
+        RefreshNotificationCenter();
     }
 
     private PageViewModelBase ResolveOrCreatePage(AppPage page)
@@ -221,6 +288,44 @@ public sealed partial class ShellViewModel : ObservableObject
         StatusTone = hasErr ? "error" : hasWarn ? "warn" : "ok";
         var healthWord = hasErr ? "attention" : hasWarn ? "watch" : "healthy";
         StatusLine = count == 0 ? "No drives found" : $"{count} drive{(count == 1 ? "" : "s")} · {healthWord}";
+        RefreshNotificationCenter();
+    }
+
+    private void RefreshNotificationCenter()
+    {
+        var activeOps = _ws.Progress.GetActiveOperations();
+        ActiveOperations.Clear();
+        foreach (var op in activeOps)
+            ActiveOperations.Add(op);
+        HasActiveOperations = ActiveOperations.Count > 0;
+
+        var warnDrives = _ws.Catalogue.HealthRows.Count(h => h.Reading.State == SmartDiskHub.Domain.DriveHealthState.Warning);
+        var errDrives = _ws.Catalogue.Rows.Count(r => r.NeedsAttention);
+        HasDriveAttention = warnDrives > 0 || errDrives > 0;
+        if (errDrives > 0)
+        {
+            DriveAttentionTone = "error";
+            DriveAttentionSummary = $"{errDrives} drive{(errDrives == 1 ? "" : "s")} need attention";
+        }
+        else if (warnDrives > 0)
+        {
+            DriveAttentionTone = "warn";
+            DriveAttentionSummary = $"{warnDrives} drive{(warnDrives == 1 ? "" : "s")} on watch";
+        }
+        else
+        {
+            DriveAttentionTone = "ok";
+            DriveAttentionSummary = "All drives healthy";
+        }
+
+        var parts = new List<string>();
+        var unread = _ws.Toasts.UnreadCount;
+        parts.Add(unread > 0 ? $"{unread} unread notification{(unread == 1 ? "" : "s")}" : "No unread notifications");
+        if (ActiveOperations.Count > 0)
+            parts.Add($"{ActiveOperations.Count} active operation{(ActiveOperations.Count == 1 ? "" : "s")}");
+        if (HasDriveAttention)
+            parts.Add(DriveAttentionSummary);
+        BellTooltip = string.Join(" · ", parts);
     }
 
     private void RebuildNav()

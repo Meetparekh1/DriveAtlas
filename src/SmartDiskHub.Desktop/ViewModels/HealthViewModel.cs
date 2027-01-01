@@ -29,10 +29,13 @@ public sealed partial class HealthViewModel : PageViewModelBase
     [ObservableProperty] private string _selectedDriveTitle = "No drive selected";
     [ObservableProperty] private string _lastReadText = "Not read yet";
     [ObservableProperty] private bool _hasLimitedData;
+    [ObservableProperty] private bool _canElevateForSmart;
+    [ObservableProperty] private string _limitedDataHint = "Limited SMART data reported for this drive (non-NVMe or restricted enclosure).";
 
     [ObservableProperty] private string _tempNow = "—";
     [ObservableProperty] private string _tempMax = "—";
     [ObservableProperty] private string _tempLimit = "70";
+    [ObservableProperty] private double _tempLimitValue = 70;
     [ObservableProperty] private IReadOnlyList<ChartPoint> _tempPoints = [];
 
     public ObservableCollection<HealthSelectorCard> DriveCards { get; } = [];
@@ -42,6 +45,7 @@ public sealed partial class HealthViewModel : PageViewModelBase
     public IAsyncRelayCommand ReadHealthCommand { get; }
     public IRelayCommand<HealthSelectorCard> SelectDriveCommand { get; }
     public IRelayCommand ExportCommand { get; }
+    public IRelayCommand RestartAsAdminCommand { get; }
 
     public HealthViewModel(AppWorkspace ws)
     {
@@ -57,6 +61,7 @@ public sealed partial class HealthViewModel : PageViewModelBase
             }
         });
         ExportCommand = new RelayCommand(ExportReport);
+        RestartAsAdminCommand = new RelayCommand(RestartAsAdmin);
 
         TopBarActions.Add(new("Refresh", "IconRefresh", ReadHealthCommand, IsPrimary: true));
         _ws.Messenger.Register<HealthViewModel, HealthUpdatedMessage>(this, (r, _) => r.RebuildCardsAndMetrics());
@@ -85,18 +90,22 @@ public sealed partial class HealthViewModel : PageViewModelBase
 
             foreach (var h in _ws.Catalogue.HealthRows)
             {
+                var diskKey = GetHealthHistoryKey(h.Disk);
+                var recordedTemp = h.Reading.Nvme?.TemperatureCelsius
+                    ?? h.Reading.Ata?.TemperatureCelsius
+                    ?? h.Reading.TemperatureCelsius;
+                if (recordedTemp is int tc)
+                    await _ws.StateStore.RecordTempAsync(diskKey, tc);
+
                 if (h.Reading.Nvme is { } nvme)
                 {
-                    if (nvme.TemperatureCelsius is int tc)
-                        await _ws.StateStore.RecordTempAsync(h.Disk.DevicePath, tc);
-
                     var me = (long)nvme.MediaErrors;
-                    if (_lastAlerts.TryGetValue(h.Disk.DevicePath, out var prev) &&
+                    if (_lastAlerts.TryGetValue(diskKey, out var prev) &&
                         (me > prev.MediaErrors || nvme.CriticalWarning > prev.Critical))
                     {
                         _ws.Toasts.Show($"Drive warning · {h.Disk.Model}", "Media errors or critical warnings increased.", "error");
                     }
-                    _lastAlerts[h.Disk.DevicePath] = (me, nvme.CriticalWarning);
+                    _lastAlerts[diskKey] = (me, nvme.CriticalWarning);
                 }
             }
 
@@ -121,14 +130,22 @@ public sealed partial class HealthViewModel : PageViewModelBase
         {
             var isWarn = h.Reading.State == DriveHealthState.Warning;
             if (isWarn) watch++;
-            var healthText = h.Reading.Nvme is { } n ? $"{Math.Clamp(100 - n.PercentageUsed, 0, 100)}%" : isWarn ? "Warn" : "—";
-            var tempText = h.Reading.Nvme?.TemperatureCelsius is int tc ? $"{tc}°C" : "—";
+            var healthText = h.Reading.Nvme is { } n
+                ? $"{Math.Clamp(100 - n.PercentageUsed, 0, 100)}%"
+                : isWarn ? "Warn" : h.Reading.Ata is not null ? "OK" : "—";
+            var tempVal = h.Reading.Nvme?.TemperatureCelsius
+                ?? h.Reading.Ata?.TemperatureCelsius
+                ?? h.Reading.TemperatureCelsius;
+            var tempText = tempVal is int tc ? $"{tc}°C" : "—";
             var bus = h.Disk.Connection == ConnectionKind.External ? "USB" : "Internal";
             var sub = $"{bus} · {SizeFormatter.Format(h.Disk.Capacity)}";
             var tone = isWarn ? "warn" : h.Reading.State == DriveHealthState.NoWarning ? "ok" : "neutral";
             var icon = h.Disk.Connection == ConnectionKind.External ? "IconUsb" : "IconDrive";
-            var letter = h.Disk.Volumes.FirstOrDefault()?.MountPoint?.TrimEnd('\\');
-            var title = string.IsNullOrWhiteSpace(letter) ? h.Disk.Model : $"{letter} {h.Disk.Model}";
+            var letters = string.Join(" ", h.Disk.Volumes
+                .Select(v => v.MountPoint?.TrimEnd('\\'))
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Distinct(StringComparer.OrdinalIgnoreCase));
+            var title = string.IsNullOrWhiteSpace(letters) ? h.Disk.Model : $"{letters} {h.Disk.Model}";
             DriveCards.Add(new(title, sub, healthText, tempText, icon, tone, ReferenceEquals(h, selected), h));
         }
 
@@ -146,20 +163,77 @@ public sealed partial class HealthViewModel : PageViewModelBase
 
         if (selected.Reading.Nvme is not { } nvme)
         {
+            if (selected.Reading.Ata is { } ata)
+            {
+                HasLimitedData = false;
+                CanElevateForSmart = false;
+                MetricRows.Add(new("SMART status", "—",
+                    selected.Reading.State == DriveHealthState.Warning ? "Caution" : "Good",
+                    "—", selected.Reading.State == DriveHealthState.Warning ? "Watch" : "OK",
+                    selected.Reading.State == DriveHealthState.Warning ? "warn" : "ok"));
+                MetricRows.Add(new("Reallocated sectors", "—", $"{ata.ReallocatedSectors:N0}", "—",
+                    ata.ReallocatedSectors > 0 ? "Watch" : "OK", ata.ReallocatedSectors > 0 ? "warn" : "ok"));
+                MetricRows.Add(new("Current pending sectors", "—", $"{ata.PendingSectors:N0}", "—",
+                    ata.PendingSectors > 0 ? "Watch" : "OK", ata.PendingSectors > 0 ? "warn" : "ok"));
+                MetricRows.Add(new("Uncorrectable sectors", "—", $"{ata.UncorrectableSectors:N0}", "—",
+                    ata.UncorrectableSectors > 0 ? "Watch" : "OK", ata.UncorrectableSectors > 0 ? "error" : "ok"));
+                MetricRows.Add(new("Power-on hours", "—", $"{ata.PowerOnHours:N0} h", "—", "Info", "neutral"));
+                MetricRows.Add(new("Temperature", "—",
+                    ata.TemperatureCelsius is int at ? $"{at}°C" : "—", "—",
+                    ata.TemperatureCelsius >= 55 ? "Watch" : "OK", ata.TemperatureCelsius >= 55 ? "warn" : "ok"));
+
+                var ataSamples = await _ws.StateStore.LoadTempHistory24hAsync(GetHealthHistoryKey(selected.Disk));
+                if (ataSamples.Count == 0 && ata.TemperatureCelsius is int atNow)
+                    ataSamples = [new(DateTimeOffset.UtcNow, atNow)];
+                TempPoints = ataSamples.Select(s => new ChartPoint(s.RecordedAt, s.TempCelsius)).ToList();
+                TempNow = ata.TemperatureCelsius is int ct2 ? ct2.ToString() : "—";
+                TempMax = ataSamples.Count > 0 ? ataSamples.Max(s => s.TempCelsius).ToString() : TempNow;
+                TempLimit = "55";
+                TempLimitValue = 55;
+                return;
+            }
+
             HasLimitedData = true;
-            MetricRows.Add(new("SMART status", "—", selected.Reading.State == DriveHealthState.Warning ? "Warning" : selected.Reading.State == DriveHealthState.NoWarning ? "No failure predicted" : "Unavailable",
+            CanElevateForSmart = !IsProcessElevated();
+            LimitedDataHint = string.IsNullOrWhiteSpace(selected.Reading.Detail)
+                ? "Limited SMART data reported for this drive. Run as Administrator for full SATA/HDD SMART attributes and temperature."
+                : selected.Reading.Detail;
+            var statusLabel = selected.Reading.State switch
+            {
+                DriveHealthState.Warning => "Warning",
+                DriveHealthState.NoWarning => "OK (limited)",
+                _ => "Unavailable"
+            };
+            MetricRows.Add(new("SMART status", "—", statusLabel,
                 "—", selected.Reading.State == DriveHealthState.Warning ? "Watch" : "Info",
                 selected.Reading.State == DriveHealthState.Warning ? "warn" : "neutral"));
-            TempNow = "—";
-            TempMax = "—";
-            TempPoints = [];
+            if (selected.Reading.TemperatureCelsius is int fallbackTemp)
+            {
+                MetricRows.Add(new("Temperature", "—", $"{fallbackTemp}°C", "—",
+                    fallbackTemp >= 55 ? "Watch" : "OK", fallbackTemp >= 55 ? "warn" : "ok"));
+                var fbSamples = await _ws.StateStore.LoadTempHistory24hAsync(GetHealthHistoryKey(selected.Disk));
+                if (fbSamples.Count == 0) fbSamples = [new(DateTimeOffset.UtcNow, fallbackTemp)];
+                TempPoints = fbSamples.Select(s => new ChartPoint(s.RecordedAt, s.TempCelsius)).ToList();
+                TempNow = fallbackTemp.ToString();
+                TempMax = fbSamples.Max(s => s.TempCelsius).ToString();
+                TempLimit = "55";
+                TempLimitValue = 55;
+            }
+            else
+            {
+                TempNow = "—";
+                TempMax = "—";
+                TempPoints = [];
+            }
             return;
         }
 
         HasLimitedData = false;
+        CanElevateForSmart = false;
+        var selectedKey = GetHealthHistoryKey(selected.Disk);
         var extra = await Task.Run(() => ExtraHealthReader.Read(selected.Disk.DevicePath));
         var nowRec = new HealthBaselineRecord(
-            selected.Disk.DevicePath, DateTimeOffset.UtcNow,
+            selectedKey, DateTimeOffset.UtcNow,
             nvme.PercentageUsed, nvme.AvailableSpare, (long)nvme.MediaErrors, nvme.CriticalWarning,
             extra.UnsafeShutdowns, (long)nvme.PowerOnHours, extra.DataWrittenBytes, nvme.TemperatureCelsius);
 
@@ -209,7 +283,7 @@ public sealed partial class HealthViewModel : PageViewModelBase
             DeltaInt(baseline.TempCelsius, nvme.TemperatureCelsius, "°C"),
             nvme.TemperatureCelsius >= 70 ? "Watch" : "OK", nvme.TemperatureCelsius >= 70 ? "error" : "ok"));
 
-        var samples = await _ws.StateStore.LoadTempHistory24hAsync(selected.Disk.DevicePath);
+        var samples = await _ws.StateStore.LoadTempHistory24hAsync(selectedKey);
         if (samples.Count == 0 && nvme.TemperatureCelsius is int currentTemp)
             samples = [new(DateTimeOffset.UtcNow, currentTemp)];
 
@@ -217,7 +291,13 @@ public sealed partial class HealthViewModel : PageViewModelBase
         TempNow = nvme.TemperatureCelsius is int ct ? ct.ToString() : "—";
         TempMax = samples.Count > 0 ? samples.Max(s => s.TempCelsius).ToString() : TempNow;
         TempLimit = "70";
+        TempLimitValue = 70;
     }
+
+    private static string GetHealthHistoryKey(DiskSnapshot disk) =>
+        !string.IsNullOrWhiteSpace(disk.EvidenceKey) && disk.EvidenceKey != "|||0"
+            ? disk.EvidenceKey
+            : disk.DevicePath;
 
     private void ExportReport()
     {
@@ -232,5 +312,36 @@ public sealed partial class HealthViewModel : PageViewModelBase
             _ws.Toasts.Show("Health report exported", Path.GetFileName(target), "ok");
         }
         catch (Exception ex) { _ws.Toasts.Show("Export failed", ex.Message, "error"); }
+    }
+
+    private static bool IsProcessElevated()
+    {
+        try
+        {
+            using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(id)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    private void RestartAsAdmin()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe)) return;
+            var psi = new System.Diagnostics.ProcessStartInfo(exe)
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            if (System.Diagnostics.Process.Start(psi) is not null)
+                System.Windows.Application.Current?.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            _ws.Toasts.Show("Elevation cancelled", ex.Message, "warn");
+        }
     }
 }

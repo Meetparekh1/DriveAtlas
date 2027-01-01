@@ -10,7 +10,7 @@ public sealed class Part4ProgressTests
     [Fact]
     public void OperationProgressService_ThrottlesRapidUpdatesAccordingToMode()
     {
-        var svc = new OperationProgressService();
+        var svc = new OperationProgressService { SynchronousDispatch = true };
         bool low = false;
         svc.ConfigureModeProvider(() => low);
 

@@ -15,12 +15,13 @@ public sealed partial class SettingsViewModel : PageViewModelBase
 {
     private readonly AppWorkspace _ws;
     private DispatcherTimer? _ramTimer;
+    private bool _isLoading;
 
     public override AppPage Page => AppPage.Settings;
     public override string PageTitle => "Settings";
     public override bool ShowDriveSwitcher => false;
 
-    [ObservableProperty] private string _selectedSection = "Appearance";
+    [ObservableProperty] private string _selectedSection = "General";
     [ObservableProperty] private string _styleMode = "Flat";
     [ObservableProperty] private string _themeMode = "Dark";
     [ObservableProperty] private string _accentTheme = "Lime";
@@ -35,6 +36,22 @@ public sealed partial class SettingsViewModel : PageViewModelBase
     [ObservableProperty] private bool _animationsEnabled = true;
     [ObservableProperty] private bool _startWithWindows;
     [ObservableProperty] private string _closeWindowAction = "Tray";
+
+    public bool RunInBackground
+    {
+        get => string.Equals(CloseWindowAction, "Tray", StringComparison.OrdinalIgnoreCase);
+        set
+        {
+            var nextAction = value ? "Tray" : "Exit";
+            if (string.Equals(CloseWindowAction, nextAction, StringComparison.OrdinalIgnoreCase))
+                return;
+            CloseWindowAction = nextAction;
+            OnPropertyChanged();
+            ApplyBackgroundSetting();
+        }
+    }
+
+    partial void OnCloseWindowActionChanged(string value) => OnPropertyChanged(nameof(RunInBackground));
     [ObservableProperty] private bool _trayHealthAlerts;
     [ObservableProperty] private bool _skipSleeping = true;
     [ObservableProperty] private int _pauseTemperature = 60;
@@ -129,21 +146,32 @@ public sealed partial class SettingsViewModel : PageViewModelBase
             try
             {
                 if (System.IO.Directory.Exists(DataFolderPath))
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{DataFolderPath}\"") { UseShellExecute = false });
+                {
+                    var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, $"\"{DataFolderPath}\"") { UseShellExecute = false });
+                }
             }
             catch (Exception ex) { _ws.Toasts.Show("Could not open folder", ex.Message, "warn"); }
         });
         SaveDiagnosticReportCommand = new RelayCommand(() =>
         {
-            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            var logDir = System.IO.Path.Combine(DataFolderPath, "logs");
-            var zipPath = DiagnosticReportService.SaveDiagnosticReport(desktop, logDir, _ws.Settings);
-            _ws.Toasts.Show("Diagnostic report saved", $"Saved to Desktop: {System.IO.Path.GetFileName(zipPath)}", "ok");
+            try
+            {
+                var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                var logDir = System.IO.Path.Combine(DataFolderPath, "logs");
+                var zipPath = DiagnosticReportService.SaveDiagnosticReport(desktop, logDir, _ws.Settings);
+                _ws.Toasts.Show("Diagnostic report saved", $"Saved to Desktop: {System.IO.Path.GetFileName(zipPath)}", "ok");
+            }
+            catch (Exception ex) { _ws.Toasts.Show("Could not save report", ex.Message, "error"); }
         });
         SendFeedbackCommand = new RelayCommand(() =>
         {
-            var url = DiagnosticReportService.BuildGitHubIssueUrl("", "", null);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            try
+            {
+                var url = DiagnosticReportService.BuildGitHubIssueUrl("", "", null);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex) { _ws.Toasts.Show("Could not open browser", ex.Message, "warn"); }
         });
         SetStyleCommand = new RelayCommand<string>(s =>
         {
@@ -156,7 +184,14 @@ public sealed partial class SettingsViewModel : PageViewModelBase
                 UpdateRamEstimate();
             }
         });
-        SetCloseWindowActionCommand = new RelayCommand<string>(a => { if (a is "Tray" or "Exit") CloseWindowAction = a; });
+        SetCloseWindowActionCommand = new RelayCommand<string>(a =>
+        {
+            if (a is "Tray" or "Exit")
+            {
+                CloseWindowAction = a;
+                ApplyBackgroundSetting();
+            }
+        });
         SetThemeCommand = new RelayCommand<string>(t => { if (t is "Light" or "Dark" or "System") { ThemeMode = t; ApplyLivePreview(); } });
         SetAccentCommand = new RelayCommand<string>(a => { if (!string.IsNullOrWhiteSpace(a)) { AccentTheme = a; ApplyLivePreview(); } });
         SetPerformanceModeCommand = new RelayCommand<string>(p =>
@@ -241,6 +276,8 @@ public sealed partial class SettingsViewModel : PageViewModelBase
 
     public override void OnNavigatedTo(string? parameter = null)
     {
+        SelectedSection = "General";
+        RebuildSectionItems();
         LoadFromWorkspace();
         UpdateRamEstimate();
         StartRamTimer();
@@ -323,41 +360,49 @@ public sealed partial class SettingsViewModel : PageViewModelBase
 
     private void LoadFromWorkspace()
     {
-        var s = _ws.Settings;
-        StyleMode = s.StyleMode;
-        ThemeMode = s.ThemeMode;
-        AccentTheme = s.AccentTheme;
-        PerformanceMode = s.PerformanceMode;
-        AnimationsMode = s.AnimationsMode;
-        SidebarCollapsed = s.SidebarCollapsed;
-        CompactMode = s.CompactMode;
-        AnimationsEnabled = s.AnimationsEnabled;
-        StartWithWindows = s.StartWithWindows;
-        CloseWindowAction = s.CloseWindowAction is "Tray" or "Exit" ? s.CloseWindowAction : "Tray";
-        TrayHealthAlerts = s.TrayHealthAlerts;
-        SkipSleeping = s.SkipSleeping;
-        PauseTemperature = s.PauseTemperature;
-        ScanLimit = s.ScanLimit;
-        CleanerMinimumAgeHours = s.CleanerMinimumAgeHours;
-        LimitHashingReadSpeed = s.LimitHashingReadSpeed;
-        HashingMaxReadMiBpsSsd = s.HashingMaxReadMiBpsSsd;
-        HashingMaxReadMiBpsHdd = s.HashingMaxReadMiBpsHdd;
-        Profile = s.Profile;
-        IdleMinutes = s.IdleMinutes;
-        LockEnabled = s.LockEnabled;
-        ExcludedFoldersText = string.Join(Environment.NewLine, s.ExcludedFolders ?? FileCatalogueScanner.DefaultExcludedFolders);
-        BackgroundType = s.BackgroundType;
-        BackgroundSolidHex = s.BackgroundSolidHex;
-        BackgroundImagePath = s.BackgroundImage;
-        BackgroundImageFit = s.BackgroundImageFit;
-        BackgroundImagePosition = s.BackgroundImagePosition;
-        BackgroundDimPercent = s.BackgroundDimPercent;
-        GlassBlurRadius = s.GlassBlurRadius;
-        CardOpacityPercent = s.CardOpacityPercent;
-        CheckForUpdates = s.CheckForUpdates;
-        ReduceTransparencyMode = s.ReduceTransparencyMode;
-        IsHighContrastActive = System.Windows.SystemParameters.HighContrast;
-        UpdateEffectiveOpacityNote();
+        _isLoading = true;
+        try
+        {
+            var s = _ws.Settings;
+            StyleMode = s.StyleMode;
+            ThemeMode = s.ThemeMode;
+            AccentTheme = s.AccentTheme;
+            PerformanceMode = s.PerformanceMode;
+            AnimationsMode = s.AnimationsMode;
+            SidebarCollapsed = s.SidebarCollapsed;
+            CompactMode = s.CompactMode;
+            AnimationsEnabled = s.AnimationsEnabled;
+            StartWithWindows = s.StartWithWindows;
+            CloseWindowAction = s.CloseWindowAction is "Tray" or "Exit" ? s.CloseWindowAction : "Tray";
+            TrayHealthAlerts = s.TrayHealthAlerts;
+            SkipSleeping = s.SkipSleeping;
+            PauseTemperature = s.PauseTemperature;
+            ScanLimit = s.ScanLimit;
+            CleanerMinimumAgeHours = s.CleanerMinimumAgeHours;
+            LimitHashingReadSpeed = s.LimitHashingReadSpeed;
+            HashingMaxReadMiBpsSsd = s.HashingMaxReadMiBpsSsd;
+            HashingMaxReadMiBpsHdd = s.HashingMaxReadMiBpsHdd;
+            Profile = s.Profile;
+            IdleMinutes = s.IdleMinutes;
+            LockEnabled = s.LockEnabled;
+            ExcludedFoldersText = string.Join(Environment.NewLine, s.ExcludedFolders ?? FileCatalogueScanner.DefaultExcludedFolders);
+            BackgroundType = s.BackgroundType;
+            BackgroundSolidHex = s.BackgroundSolidHex;
+            BackgroundImagePath = s.BackgroundImage;
+            BackgroundImageFit = s.BackgroundImageFit;
+            BackgroundImagePosition = s.BackgroundImagePosition;
+            BackgroundDimPercent = s.BackgroundDimPercent;
+            GlassBlurRadius = s.GlassBlurRadius;
+            CardOpacityPercent = s.CardOpacityPercent;
+            CheckForUpdates = s.CheckForUpdates;
+            ReduceTransparencyMode = s.ReduceTransparencyMode;
+            IsHighContrastActive = System.Windows.SystemParameters.HighContrast;
+            UpdateEffectiveOpacityNote();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
     }
 
     partial void OnBackgroundDimPercentChanged(int value) { ApplyLivePreview(); }
@@ -423,6 +468,13 @@ public sealed partial class SettingsViewModel : PageViewModelBase
         AnimationsMode = "Reduced";
         ApplyLivePreview();
         _ws.Toasts.Show("Appearance reset", "Restored default Glass Light theme and wallpaper.", "ok");
+    }
+
+    private void ApplyBackgroundSetting()
+    {
+        if (_isLoading) return;
+        var next = _ws.Settings with { CloseWindowAction = CloseWindowAction };
+        _ws.SaveSettings(next, System.Windows.Application.Current?.MainWindow);
     }
 
     private void ApplyLivePreview()

@@ -70,6 +70,8 @@ public sealed class FolderSyncService(
             throw new InvalidOperationException("Source and destination folders must be different.");
         if(dstRoot.StartsWith(srcRoot+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Destination folder cannot be inside the source folder.");
+        if(srcRoot.StartsWith(dstRoot+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Source folder cannot be inside the destination folder.");
 
         var items=new List<SyncPlanItem>();
         var unchanged=0;
@@ -82,21 +84,47 @@ public sealed class FolderSyncService(
             var rel=Path.GetRelativePath(srcRoot,srcFile);
             seenRelative.Add(rel);
             var dstFile=Path.Combine(dstRoot,rel);
-            var srcInfo=new FileInfo(srcFile);
+
+            long srcLen;
+            DateTime srcWriteUtc;
+            try
+            {
+                var srcInfo=new FileInfo(srcFile);
+                if((srcInfo.Attributes & FileAttributes.ReparsePoint)!=0) continue;
+                srcLen=srcInfo.Length;
+                srcWriteUtc=srcInfo.LastWriteTimeUtc;
+            }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
 
             if(!File.Exists(dstFile))
             {
-                items.Add(new(rel,srcFile,dstFile,SyncActionKind.CopyNew,srcInfo.Length));
-                totalCopyBytes+=srcInfo.Length;
+                items.Add(new(rel,srcFile,dstFile,SyncActionKind.CopyNew,srcLen));
+                totalCopyBytes+=srcLen;
             }
             else
             {
-                var dstInfo=new FileInfo(dstFile);
-                // Consider modified if size differs or source timestamp is >2s newer (handles FAT/exFAT rounding).
-                if(srcInfo.Length!=dstInfo.Length || srcInfo.LastWriteTimeUtc > dstInfo.LastWriteTimeUtc.AddSeconds(2))
+                long dstLen;
+                DateTime dstWriteUtc;
+                try
                 {
-                    items.Add(new(rel,srcFile,dstFile,SyncActionKind.UpdateModified,srcInfo.Length));
-                    totalCopyBytes+=srcInfo.Length;
+                    var dstInfo=new FileInfo(dstFile);
+                    if((dstInfo.Attributes & FileAttributes.ReparsePoint)!=0) continue;
+                    dstLen=dstInfo.Length;
+                    dstWriteUtc=dstInfo.LastWriteTimeUtc;
+                }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                // Consider modified if size differs or source timestamp is >2s newer (handles FAT/exFAT rounding).
+                if(srcLen!=dstLen || srcWriteUtc > dstWriteUtc.AddSeconds(2))
+                {
+                    items.Add(new(rel,srcFile,dstFile,SyncActionKind.UpdateModified,srcLen));
+                    totalCopyBytes+=srcLen;
                 }
                 else
                 {
@@ -113,8 +141,16 @@ public sealed class FolderSyncService(
                 var rel=Path.GetRelativePath(dstRoot,dstFile);
                 if(!seenRelative.Contains(rel))
                 {
-                    var len=new FileInfo(dstFile).Length;
-                    items.Add(new(rel,string.Empty,dstFile,SyncActionKind.DeleteExtra,len));
+                    try
+                    {
+                        var info=new FileInfo(dstFile);
+                        if((info.Attributes & FileAttributes.ReparsePoint)!=0) continue;
+                        items.Add(new(rel,string.Empty,dstFile,SyncActionKind.DeleteExtra,info.Length));
+                    }
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
                 }
             }
         }
@@ -279,7 +315,11 @@ public sealed class FolderSyncService(
             var json=File.ReadAllText(filePath);
             return JsonSerializer.Deserialize<List<SyncPairConfig>>(json)??[];
         }
-        catch { return []; }
+        catch(Exception ex) when(ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Failed to load sync pairs from '{0}': {1}", filePath, ex.Message);
+            return [];
+        }
     }
 
     public static void SavePairs(string filePath,IEnumerable<SyncPairConfig> pairs)
@@ -301,7 +341,13 @@ public sealed class FolderSyncService(
             IEnumerable<string> files;
             try { files=Directory.EnumerateFiles(dir); }
             catch(Exception ex) when(ex is UnauthorizedAccessException or IOException) { continue; }
-            foreach(var f in files) yield return f;
+            foreach(var f in files)
+            {
+                bool isReparse;
+                try { isReparse=(File.GetAttributes(f) & FileAttributes.ReparsePoint)!=0; }
+                catch { continue; }
+                if(!isReparse) yield return f;
+            }
 
             IEnumerable<string> subdirs;
             try { subdirs=Directory.EnumerateDirectories(dir); }

@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using SmartDiskHub.Application;
 using SmartDiskHub.Domain.Safety;
 
@@ -356,6 +358,7 @@ public sealed class WindowsSafeDeleteService : ISafeDeleteService
             try
             {
                 Directory.CreateDirectory(extStageDir);
+                TryRestrictStagingAclToCurrentUser(extStageDir);
                 if (isDirectory)
                     Directory.Move(extFullPath, extStagedPath);
                 else
@@ -367,14 +370,30 @@ public sealed class WindowsSafeDeleteService : ISafeDeleteService
                     return stagedOutcome;
 
                 // Failed or refused to recycle: atomically move item back to its original long path.
-                TryMoveBack(extStagedPath, extFullPath, isDirectory);
+                var restored = TryMoveBack(extStagedPath, extFullPath, isDirectory);
                 movedToStage = false;
+                if (!restored)
+                {
+                    return new FileOperationDeleteOutcome(
+                        Succeeded: false,
+                        RecycleBinUnavailable: stagedOutcome.RecycleBinUnavailable,
+                        Aborted: true,
+                        HResult: stagedOutcome.HResult,
+                        ErrorMessage: $"{stagedOutcome.ErrorMessage} Item was preserved at staging path: {stagedPath}");
+                }
                 return stagedOutcome;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
             {
-                if (movedToStage)
-                    TryMoveBack(extStagedPath, extFullPath, isDirectory);
+                if (movedToStage && !TryMoveBack(extStagedPath, extFullPath, isDirectory))
+                {
+                    return new FileOperationDeleteOutcome(
+                        Succeeded: false,
+                        RecycleBinUnavailable: originalOutcome.RecycleBinUnavailable,
+                        Aborted: true,
+                        HResult: originalOutcome.HResult,
+                        ErrorMessage: $"{originalOutcome.ErrorMessage} Item was preserved at staging path: {stagedPath}");
+                }
                 return originalOutcome;
             }
             finally
@@ -388,24 +407,56 @@ public sealed class WindowsSafeDeleteService : ISafeDeleteService
             }
         }
 
-        private static void TryMoveBack(string extStagedPath, string extOriginalPath, bool isDirectory)
+        private static void TryRestrictStagingAclToCurrentUser(string extStageDir)
+        {
+            try
+            {
+                var currentUser = WindowsIdentity.GetCurrent().User;
+                if (currentUser is null) return;
+                var dirInfo = new DirectoryInfo(extStageDir);
+                var security = new DirectorySecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    currentUser,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+                dirInfo.SetAccessControl(security);
+            }
+            catch
+            {
+                // Best effort on filesystems without ACL support (e.g., FAT32/exFAT).
+            }
+        }
+
+        private static bool TryMoveBack(string extStagedPath, string extOriginalPath, bool isDirectory)
         {
             try
             {
                 if (isDirectory)
                 {
                     if (Directory.Exists(extStagedPath) && !Directory.Exists(extOriginalPath))
+                    {
                         Directory.Move(extStagedPath, extOriginalPath);
+                        return true;
+                    }
+                    return !Directory.Exists(extStagedPath);
                 }
                 else
                 {
                     if (File.Exists(extStagedPath) && !File.Exists(extOriginalPath))
+                    {
                         File.Move(extStagedPath, extOriginalPath);
+                        return true;
+                    }
+                    return !File.Exists(extStagedPath);
                 }
             }
             catch
             {
                 // Preserve item in stageDir if rollback fails; never delete it.
+                return false;
             }
         }
 

@@ -51,6 +51,9 @@ public sealed class WindowsDriveDiscovery : IDriveDiscovery
                             Text(logical,"VolumeName"),Text(logical,"FileSystem"),Number(logical,"Size"),Number(logical,"FreeSpace")));
                     }
                 }
+                var size=Number(disk,"Size");
+                // Skip empty USB card-reader slots / media-less readers that report 0 B and have no volumes.
+                if(size<=0 && volumes.Count==0) continue;
                 var iface=Text(disk,"InterfaceType");
                 var numberText=new string(devicePath.Reverse().TakeWhile(char.IsDigit).Reverse().ToArray());
                 var kind=ConnectionKind.Unknown;
@@ -61,7 +64,7 @@ public sealed class WindowsDriveDiscovery : IDriveDiscovery
                     pnp.StartsWith("USB",StringComparison.OrdinalIgnoreCase)) kind=ConnectionKind.External;
                 // SCSI alone does not distinguish internal storage from USB/UASP or virtual disks.
                 result.Add(new(Text(disk,"DeviceID"),Text(disk,"Model"),Text(disk,"SerialNumber"),
-                    Text(disk,"Signature"),Number(disk,"Size"),kind,volumes.DistinctBy(v=>v.MountPoint).ToArray())
+                    Text(disk,"Signature"),size,kind,volumes.DistinctBy(v=>v.MountPoint).ToArray())
                     { SolidState=int.TryParse(numberText,out var id) && (solidState.Contains(id)||busTypes.GetValueOrDefault(id)==17) });
             }
         }

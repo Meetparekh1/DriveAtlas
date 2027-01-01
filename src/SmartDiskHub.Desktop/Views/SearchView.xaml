@@ -75,14 +75,31 @@
             </Grid.ColumnDefinitions>
             <Path Data="{StaticResource IconSearch}" Stroke="{DynamicResource TextMuteBrush}" StrokeThickness="1.6"
                   Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" Margin="12,0,8,0" IsHitTestVisible="False"/>
-            <TextBox x:Name="QueryBox" Grid.Column="1" Background="Transparent" BorderThickness="0"
-                     Padding="0" FontSize="14" VerticalContentAlignment="Center"
-                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                     AutomationProperties.Name="Search query">
-              <TextBox.InputBindings>
-                <KeyBinding Key="Return" Command="{Binding RunSearchCommand}"/>
-              </TextBox.InputBindings>
-            </TextBox>
+            <Grid Grid.Column="1">
+              <TextBlock Text="Search files, folders, or extensions..."
+                         FontSize="14" VerticalAlignment="Center"
+                         Foreground="{DynamicResource TextMuteBrush}"
+                         IsHitTestVisible="False">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Text, ElementName=QueryBox}" Value="">
+                        <Setter Property="Visibility" Value="Visible"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+              <TextBox x:Name="QueryBox" Background="Transparent" BorderThickness="0"
+                       Padding="0" FontSize="14" VerticalContentAlignment="Center"
+                       Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="Search query">
+                <TextBox.InputBindings>
+                  <KeyBinding Key="Return" Command="{Binding RunSearchCommand}"/>
+                </TextBox.InputBindings>
+              </TextBox>
+            </Grid>
             <Border Grid.Column="2" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="4" Padding="6,2"
                     VerticalAlignment="Center" Margin="8,0,10,0" IsHitTestVisible="False">
               <TextBlock Text="Enter" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextDimBrush}"/>
@@ -118,16 +135,20 @@
     <!-- Results table + Preview panel -->
     <Grid Grid.Row="2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="320"/>
+        <ColumnDefinition Width="*" MinWidth="360"/>
+        <ColumnDefinition Width="12"/>
+        <ColumnDefinition Width="320" MinWidth="240"/>
       </Grid.ColumnDefinitions>
 
-      <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,16,0">
+      <Border Style="{StaticResource Card}" Padding="0">
         <DockPanel>
           <Button DockPanel.Dock="Bottom" Content="Load more results" Style="{StaticResource GhostButton}"
                   Margin="12" Height="32" Command="{Binding LoadMoreCommand}"
                   Visibility="{Binding CanLoadMore, Converter={StaticResource BoolToVisibilityConverter}}"/>
           <DataGrid Style="{StaticResource DataTable}"
+                    VirtualizingPanel.IsVirtualizing="True"
+                    VirtualizingPanel.VirtualizationMode="Recycling"
+                    EnableRowVirtualization="True"
                     ItemsSource="{Binding Results}"
                     SelectedItem="{Binding SelectedItem, Mode=TwoWay}">
             <DataGrid.Columns>
@@ -179,8 +200,12 @@
         </DockPanel>
       </Border>
 
+      <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                    Background="Transparent" Cursor="SizeWE" ShowsPreview="False"
+                    ToolTip="Drag to resize preview panel"/>
+
       <!-- Preview Panel -->
-      <Border Grid.Column="1" Style="{StaticResource Card}">
+      <Border Grid.Column="2" Style="{StaticResource Card}">
         <DockPanel>
           <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
             <UniformGrid Columns="2">
@@ -203,6 +228,7 @@
                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Margin="0,0,0,14" ClipToBounds="True">
               <Grid>
                 <Image Source="{Binding PreviewImage}" Stretch="Uniform" Margin="8"
+                       RenderOptions.BitmapScalingMode="Linear"
                        Visibility="{Binding ShowImagePreview, Converter={StaticResource BoolToVisibilityConverter}}"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10"
                               Visibility="{Binding ShowTextPreview, Converter={StaticResource BoolToVisibilityConverter}}">

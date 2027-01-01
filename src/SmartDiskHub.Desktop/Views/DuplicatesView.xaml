@@ -76,56 +76,146 @@
         <ColumnDefinition Width="310"/>
       </Grid.ColumnDefinitions>
 
-      <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,16,0">
-        <Grid>
-          <TextBlock Text="No duplicate sets yet. Click Rescan to scan your indexed drives."
-                     Style="{StaticResource CaptionText}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                     Visibility="{Binding FilteredGroups.Count, Converter={StaticResource CountToVisibilityConverter}, ConverterParameter=invert}"/>
-          <DataGrid Style="{StaticResource DataTable}"
-                    ItemsSource="{Binding FilteredGroups}"
-                    SelectedItem="{Binding Duplicates.SelectedDuplicateGroup, Mode=TwoWay}"
-                    Visibility="{Binding FilteredGroups.Count, Converter={StaticResource CountToVisibilityConverter}}">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="FILE" Binding="{Binding Name}" Width="1.5*">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="COPIES" Binding="{Binding FileCount}" Width="76">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
-                    <Setter Property="HorizontalAlignment" Value="Right"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="SIZE EACH" Binding="{Binding SizeText}" Width="100">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
-                    <Setter Property="HorizontalAlignment" Value="Right"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="FOUND IN" Binding="{Binding Summary}" Width="1.6*">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-            </DataGrid.Columns>
-          </DataGrid>
-        </Grid>
-      </Border>
+      <Grid Grid.Column="0" Margin="0,0,16,0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="1.35*" MinHeight="180"/>
+          <RowDefinition Height="12"/>
+          <RowDefinition Height="1*" MinHeight="160"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top Card: Duplicate Sets -->
+        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="0">
+          <Grid>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24"
+                        Visibility="{Binding FilteredGroups.Count, Converter={StaticResource CountToVisibilityConverter}, ConverterParameter=invert}">
+              <TextBlock Text="No duplicate sets yet. Click Rescan to scan your indexed drives."
+                         Style="{StaticResource CaptionText}" HorizontalAlignment="Center" TextWrapping="Wrap"
+                         Visibility="{Binding NeedsIndexing, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=invert}"/>
+              <StackPanel Visibility="{Binding NeedsIndexing, Converter={StaticResource BoolToVisibilityConverter}}" HorizontalAlignment="Center">
+                <TextBlock Text="Indexing required before scanning duplicates"
+                           Style="{StaticResource CardTitle}" HorizontalAlignment="Center" Margin="0,0,0,6"/>
+                <TextBlock Text="None of your connected drives have been indexed yet. Index them now to detect duplicate files."
+                           Style="{StaticResource CaptionText}" HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="380" Margin="0,0,0,14"/>
+                <Button Content="Index drives now" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center"
+                        Command="{Binding IndexNowCommand}"/>
+              </StackPanel>
+            </StackPanel>
+            <DataGrid Style="{StaticResource DataTable}"
+                      ItemsSource="{Binding FilteredGroups}"
+                      SelectedItem="{Binding Duplicates.SelectedDuplicateGroup, Mode=TwoWay}"
+                      Visibility="{Binding FilteredGroups.Count, Converter={StaticResource CountToVisibilityConverter}}">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="FILE" Binding="{Binding Name}" Width="1.5*">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="COPIES" Binding="{Binding FileCount}" Width="76">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                      <Setter Property="HorizontalAlignment" Value="Right"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="SIZE EACH" Binding="{Binding SizeText}" Width="100">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                      <Setter Property="HorizontalAlignment" Value="Right"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="FOUND IN" Binding="{Binding Summary}" Width="1.6*">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+              </DataGrid.Columns>
+            </DataGrid>
+          </Grid>
+        </Border>
+
+        <!-- Bottom Card: Individual Duplicate Files in Selected Set -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
+          <DockPanel>
+            <Grid DockPanel.Dock="Top" Margin="18,12,18,8">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Copies in selected set" Style="{StaticResource CardTitle}" FontSize="14"/>
+              <TextBlock Grid.Column="1" Text="Checked copies will be removed" Style="{StaticResource CaptionText}" FontSize="11.5"
+                         VerticalAlignment="Center"
+                         Visibility="{Binding Duplicates.HasDuplicateSelection, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            </Grid>
+            <Grid>
+              <TextBlock Text="Select a duplicate set above to inspect every copy and open its folder in File Explorer."
+                         Style="{StaticResource CaptionText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
+                         Visibility="{Binding Duplicates.HasDuplicateSelection, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=invert}"/>
+              <DataGrid Style="{StaticResource DataTable}"
+                        ItemsSource="{Binding Duplicates.SelectedDuplicateGroup.Files}"
+                        Visibility="{Binding Duplicates.HasDuplicateSelection, Converter={StaticResource BoolToVisibilityConverter}}">
+                <DataGrid.Columns>
+                  <DataGridTemplateColumn Header="REMOVE" Width="68">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Command="{Binding DataContext.ToggleFileSelectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                  <DataGridTextColumn Header="FILE NAME" Binding="{Binding Name}" Width="1.1*" IsReadOnly="True">
+                    <DataGridTextColumn.ElementStyle>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                        <Setter Property="VerticalAlignment" Value="Center"/>
+                      </Style>
+                    </DataGridTextColumn.ElementStyle>
+                  </DataGridTextColumn>
+                  <DataGridTextColumn Header="LOCATION" Binding="{Binding Location}" Width="2.2*" IsReadOnly="True">
+                    <DataGridTextColumn.ElementStyle>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                        <Setter Property="FontSize" Value="11.5"/>
+                        <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}"/>
+                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                        <Setter Property="ToolTip" Value="{Binding Location}"/>
+                        <Setter Property="VerticalAlignment" Value="Center"/>
+                      </Style>
+                    </DataGridTextColumn.ElementStyle>
+                  </DataGridTextColumn>
+                  <DataGridTemplateColumn Header="FOLDER" Width="116">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <Button Content="Open folder" Style="{StaticResource SecondaryButton}" Padding="10,4" FontSize="11.5"
+                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Command="{Binding DataContext.OpenFileFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                CommandParameter="{Binding}"/>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                </DataGrid.Columns>
+              </DataGrid>
+            </Grid>
+          </DockPanel>
+        </Border>
+      </Grid>
 
       <!-- Right Selection & Rules Card -->
       <Border Grid.Column="1" Style="{StaticResource Card}">
         <DockPanel>
           <StackPanel DockPanel.Dock="Bottom">
+            <Button Content="Open selected folder" Style="{StaticResource SecondaryButton}" Height="36" Margin="0,0,0,8"
+                    Command="{Binding OpenSelectedGroupFolderCommand}"
+                    IsEnabled="{Binding Duplicates.HasDuplicateSelection}"/>
             <Button Content="Verify group (full SHA-256)" Style="{StaticResource SecondaryButton}" Height="36" Margin="0,0,0,8"
                     Command="{Binding VerifyGroupCommand}"
                     Visibility="{Binding NeedsVerification, Converter={StaticResource BoolToVisibilityConverter}}"/>

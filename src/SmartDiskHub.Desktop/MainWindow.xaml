@@ -360,12 +360,45 @@
             <!-- Notifications Bell -->
             <Grid>
               <Button Style="{StaticResource IconButton}" Command="{Binding ToggleNotificationsCommand}"
-                      ToolTip="Notifications" AutomationProperties.Name="Notifications">
-                <Path Data="{StaticResource IconBell}" Stroke="{DynamicResource TextDimBrush}" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform"/>
+                      ToolTip="{Binding BellTooltip}" AutomationProperties.Name="Notifications">
+                <Path Data="{StaticResource IconBell}" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform">
+                  <Path.Style>
+                    <Style TargetType="Path">
+                      <Setter Property="Stroke" Value="{DynamicResource TextDimBrush}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Toasts.HighestUnreadTone}" Value="error">
+                          <Setter Property="Stroke" Value="{DynamicResource DangerBrush}"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Toasts.HighestUnreadTone}" Value="warn">
+                          <Setter Property="Stroke" Value="{DynamicResource WarnBrush}"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Toasts.HighestUnreadTone}" Value="info">
+                          <Setter Property="Stroke" Value="{DynamicResource AccentBrush}"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Path.Style>
+                </Path>
               </Button>
-              <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" IsHitTestVisible="False"
-                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,5,0"
-                       Visibility="{Binding Toasts.HasUnread, Converter={StaticResource BoolToVisibilityConverter}}"/>
+              <Border MinWidth="16" Height="16" CornerRadius="8" Padding="4,0" IsHitTestVisible="False"
+                      HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0"
+                      Visibility="{Binding Toasts.HasUnread, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Border.Style>
+                  <Style TargetType="Border">
+                    <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Toasts.HighestUnreadTone}" Value="error">
+                        <Setter Property="Background" Value="{DynamicResource DangerBrush}"/>
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding Toasts.HighestUnreadTone}" Value="warn">
+                        <Setter Property="Background" Value="{DynamicResource WarnBrush}"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Border.Style>
+                <TextBlock Text="{Binding Toasts.BadgeText}" FontSize="9.5" FontWeight="Bold"
+                           Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
             </Grid>
           </StackPanel>
         </Grid>
@@ -446,34 +479,97 @@
 
     <!-- Live Notifications Popover -->
     <Border Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-            Margin="0,56,28,0" Width="360" MaxHeight="440" Padding="0"
+            Margin="0,56,28,0" Width="390" MaxHeight="520" Padding="0"
             Style="{StaticResource Card}"
             Visibility="{Binding IsNotificationsOpen, Converter={StaticResource BoolToVisibilityConverter}}">
       <DockPanel LastChildFill="True">
-        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="16,12">
-          <Grid>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Path Data="{StaticResource IconBell}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
-                    Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
-              <TextBlock Text="Notifications" FontWeight="SemiBold" FontSize="13.5"/>
+        <!-- Header -->
+        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="16,12,12,10">
+          <StackPanel>
+            <Grid>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path Data="{StaticResource IconBell}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                      Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
+                <StackPanel>
+                  <TextBlock Text="Notifications" FontWeight="SemiBold" FontSize="13.5"/>
+                  <TextBlock Text="{Binding Toasts.SummaryText}" FontSize="11" Foreground="{DynamicResource TextMuteBrush}"/>
+                </StackPanel>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Button Content="Mark read" Style="{StaticResource GhostButton}" Height="24" Padding="8,0" FontSize="11"
+                        Command="{Binding MarkAllNotificationsReadCommand}" Margin="0,0,4,0"
+                        Visibility="{Binding Toasts.HasUnread, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                <Button Content="Clear" Style="{StaticResource GhostButton}" Height="24" Padding="8,0" FontSize="11"
+                        Command="{Binding ClearNotificationsCommand}" Margin="0,0,4,0"/>
+                <Button Style="{StaticResource IconButton}" Width="24" Height="24"
+                        Command="{Binding CloseNotificationsCommand}" ToolTip="Close">
+                  <Path Data="{StaticResource IconClose}" Stroke="{DynamicResource TextDimBrush}" StrokeThickness="1.5" Width="10" Height="10" Stretch="Uniform"/>
+                </Button>
+              </StackPanel>
+            </Grid>
+
+            <!-- Filter Pills -->
+            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+              <Button Content="All" Command="{Binding SetNotificationFilterCommand}" CommandParameter="All"
+                      Style="{StaticResource GhostButton}" Height="24" Padding="10,0" FontSize="11" Margin="0,0,6,0"/>
+              <Button Content="Unread" Command="{Binding SetNotificationFilterCommand}" CommandParameter="Unread"
+                      Style="{StaticResource GhostButton}" Height="24" Padding="10,0" FontSize="11" Margin="0,0,6,0"/>
+              <Button Content="Alerts" Command="{Binding SetNotificationFilterCommand}" CommandParameter="Alerts"
+                      Style="{StaticResource GhostButton}" Height="24" Padding="10,0" FontSize="11" Margin="0,0,6,0"/>
+              <Button Content="Info" Command="{Binding SetNotificationFilterCommand}" CommandParameter="Info"
+                      Style="{StaticResource GhostButton}" Height="24" Padding="10,0" FontSize="11"/>
             </StackPanel>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button Content="Clear" Style="{StaticResource GhostButton}" Height="24" Padding="8,0" FontSize="11.5"
-                      Command="{Binding ClearNotificationsCommand}" Margin="0,0,4,0"/>
-              <Button Style="{StaticResource IconButton}" Width="24" Height="24"
-                      Command="{Binding CloseNotificationsCommand}" ToolTip="Close">
-                <Path Data="{StaticResource IconClose}" Stroke="{DynamicResource TextDimBrush}" StrokeThickness="1.5" Width="10" Height="10" Stretch="Uniform"/>
-              </Button>
-            </StackPanel>
-          </Grid>
+          </StackPanel>
         </Border>
+
+        <!-- Pinned Live Status Section -->
+        <StackPanel DockPanel.Dock="Top" Margin="10,8,10,0">
+          <!-- Drive Health Attention Banner -->
+          <Button Command="{Binding OpenHealthCommand}" Style="{StaticResource GhostButton}"
+                  HorizontalContentAlignment="Stretch" Padding="0" Margin="0,0,0,6" Height="Auto"
+                  Visibility="{Binding HasDriveAttention, Converter={StaticResource BoolToVisibilityConverter}}">
+            <Border Style="{StaticResource ToneCardBorder}" Tag="{Binding DriveAttentionTone}" Padding="10,7">
+              <Grid>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Path Data="{StaticResource IconHealth}" Stroke="{DynamicResource WarnBrush}" StrokeThickness="1.6"
+                        Width="13" Height="13" Stretch="Uniform" Margin="0,0,8,0"/>
+                  <TextBlock Text="{Binding DriveAttentionSummary}" FontSize="11.5" FontWeight="SemiBold"/>
+                </StackPanel>
+                <TextBlock Text="View Health" FontSize="11" Foreground="{DynamicResource AccentBrush}"
+                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+          </Button>
+
+          <!-- Active Background Operations -->
+          <ItemsControl ItemsSource="{Binding ActiveOperations}"
+                        Visibility="{Binding HasActiveOperations, Converter={StaticResource BoolToVisibilityConverter}}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Style="{StaticResource ToneCardBorder}" Tag="info" Padding="10,7" Margin="0,0,0,6">
+                  <StackPanel>
+                    <Grid>
+                      <TextBlock Text="{Binding StageLabel}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,50,0"/>
+                      <TextBlock Text="{Binding Percent, StringFormat={}{0:F0}%}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                 Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <TextBlock Text="{Binding CurrentItem}" FontSize="10.5" Foreground="{DynamicResource TextMuteBrush}"
+                               TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- Notification List -->
         <Grid>
-          <TextBlock Text="No notifications yet. New drives, indexing, and cleaner updates appear here."
+          <TextBlock Text="No notifications match this filter. New drives, indexing, health, and cleaner updates appear here."
                      Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="18,24" TextAlignment="Center"
-                     Visibility="{Binding Toasts.History.Count, Converter={StaticResource CountToVisibilityConverter}, ConverterParameter=invert}"/>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="360" Padding="10"
-                        Visibility="{Binding Toasts.History.Count, Converter={StaticResource CountToVisibilityConverter}}">
-            <ItemsControl ItemsSource="{Binding Toasts.History}">
+                     Visibility="{Binding Toasts.FilteredHistory.Count, Converter={StaticResource CountToVisibilityConverter}, ConverterParameter=invert}"/>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="340" Padding="10,6,10,10"
+                        Visibility="{Binding Toasts.FilteredHistory.Count, Converter={StaticResource CountToVisibilityConverter}}">
+            <ItemsControl ItemsSource="{Binding Toasts.FilteredHistory}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <Border Style="{StaticResource ToneCardBorder}" Tag="{Binding Tone}" Padding="12,10" Margin="0,0,0,8">
@@ -481,14 +577,49 @@
                       <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
+
+                      <!-- Top row: Unread dot + Category + Title + Timestamp + Dismiss -->
                       <Grid>
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" Margin="0,0,44,0"/>
-                        <TextBlock Text="{Binding TimeText}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
-                                   Foreground="{DynamicResource TextMuteBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,90,0">
+                          <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0"
+                                   Visibility="{Binding IsRead, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=invert}"/>
+                          <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                  CornerRadius="4" Padding="5,1" Margin="0,0,6,0">
+                            <TextBlock Text="{Binding Category}" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDimBrush}"/>
+                          </Border>
+                          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding RelativeTimeText}" ToolTip="{Binding FullTimeText}"
+                                     FontFamily="{StaticResource MonoFont}" FontSize="10"
+                                     Foreground="{DynamicResource TextMuteBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                          <Button Style="{StaticResource IconButton}" Width="18" Height="18" ToolTip="Dismiss"
+                                  Command="{Binding DataContext.DismissNotificationCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding}">
+                            <Path Data="{StaticResource IconClose}" Stroke="{DynamicResource TextMuteBrush}" StrokeThickness="1.5" Width="8" Height="8" Stretch="Uniform"/>
+                          </Button>
+                        </StackPanel>
                       </Grid>
+
+                      <!-- Detail -->
                       <TextBlock Grid.Row="1" Text="{Binding Detail}" Style="{StaticResource CaptionText}" FontSize="11.5"
-                                 TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                 TextWrapping="Wrap" Margin="0,4,0,0"/>
+
+                      <!-- Actions row -->
+                      <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,6,0,0">
+                        <Button Content="{Binding TargetPageLabel}"
+                                Command="{Binding DataContext.OpenNotificationTargetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}"
+                                Style="{StaticResource GhostButton}" Height="22" Padding="7,0" FontSize="10.5" Margin="0,0,6,0"
+                                Visibility="{Binding HasTargetPage, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                        <Button Content="Copy"
+                                Command="{Binding DataContext.CopyNotificationCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}"
+                                Style="{StaticResource GhostButton}" Height="22" Padding="7,0" FontSize="10.5"/>
+                      </StackPanel>
                     </Grid>
                   </Border>
                 </DataTemplate>

@@ -434,12 +434,30 @@ public sealed partial class SearchViewModel : PageViewModelBase
             _ws.Toasts.Show("File unavailable", SelectedItem.Online ? "File could not be found on disk." : "Reconnect the drive to open this file.", "warn");
             return;
         }
+        var ext = Path.GetExtension(path);
+        if (DangerousLaunchExtensions.Contains(ext))
+        {
+            var answer = System.Windows.MessageBox.Show(
+                $"'{Path.GetFileName(path)}' is an executable or script file ({ext}).\n\nAre you sure you want to open it?",
+                "Confirm Launch",
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning,
+                System.Windows.MessageBoxResult.No);
+            if (answer != System.Windows.MessageBoxResult.Yes) return;
+        }
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception ex) { _ws.Toasts.Show("Open failed", ex.Message, "error"); }
     }
+
+    private static readonly HashSet<string> DangerousLaunchExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe",
+        ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr",
+        ".lnk", ".pif", ".reg", ".cpl"
+    };
 
     private void RevealSelectedFile()
     {
@@ -478,7 +496,13 @@ public sealed partial class SearchViewModel : PageViewModelBase
             }
             else
             {
-                static string Csv(string? s) => string.IsNullOrEmpty(s) ? "\"\"" : "\"" + s.Replace("\"", "\"\"") + "\"";
+                static string Csv(string? s)
+                {
+                    if (string.IsNullOrEmpty(s)) return "\"\"";
+                    var first = s[0];
+                    var safe = first is '=' or '+' or '-' or '@' or '\t' or '\r' ? "'" + s : s;
+                    return "\"" + safe.Replace("\"", "\"\"") + "\"";
+                }
                 var lines = new List<string>(snapshot.Length + 1) { "Name,Type,SizeBytes,Size,Drive,Status,Location,Modified,Details" };
                 foreach (var x in snapshot)
                     lines.Add(string.Join(",", Csv(x.Name), Csv(x.Kind), x.Source.Entry.Size, Csv(x.Size), Csv(x.Drive), Csv(x.Availability), Csv(x.Location), Csv(x.Source.Entry.ModifiedAt.LocalDateTime.ToString("O")), Csv(x.Details)));

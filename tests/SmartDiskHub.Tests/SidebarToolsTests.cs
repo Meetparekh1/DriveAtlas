@@ -66,7 +66,7 @@ public sealed class SidebarToolsTests : IDisposable
         await File.WriteAllTextAsync(zeroFile,string.Empty);
         await File.WriteAllTextAsync(keepFile,"important");
 
-        var cleaner=new StorageCleanerService();
+        var cleaner=new StorageCleanerService(featureFlags: new SmartDiskHub.Domain.FeatureFlags { SafeDeleteService = false });
         var items=await cleaner.ScanAsync(scanDir,new CleanerScanOptions(MinimumFileAge: TimeSpan.Zero),null,CancellationToken.None);
 
         Assert.Equal(2,items.Count);

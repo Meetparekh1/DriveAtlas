@@ -90,23 +90,29 @@ public sealed class WindowsUsnJournal
                 var parent=Path.GetDirectoryName(relative)?.Replace('\\','/')??string.Empty;
                 if(IsExcluded(root,parent,exclusions)) continue;
                 var name=Path.GetFileName(target.Path);
-                FileAttributes attributes;
-                try { attributes=File.GetAttributes(target.Path); }
-                catch(FileNotFoundException) when(!target.Directory) { deletes.Add(relative); continue; }
+                // Single metadata-only open reads attributes, link count, size, and last-write time in one syscall.
+                // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT allows opening directories and avoids following links.
+                using var file=CreateFileW(target.Path,0,7,IntPtr.Zero,3,0x02000000|0x00200000,IntPtr.Zero);
+                if(file.IsInvalid)
+                {
+                    var win32Error=Marshal.GetLastWin32Error();
+                    if(!target.Directory && win32Error is 2 or 3) { deletes.Add(relative); continue; }
+                    return null;
+                }
+                if(!GetFileInformationByHandle(file,out var info)) return null;
+                var attributes=(FileAttributes)info.FileAttributes;
                 var directory=(attributes&FileAttributes.Directory)!=0;
                 if(directory!=target.Directory || (directory && (attributes&(Cloud|FileAttributes.ReparsePoint))!=0)) return null;
                 var kind=directory?CatalogueItemKind.Folder:CatalogueItemKind.File;
                 var detail=(attributes&Cloud)!=0?SystemFileFilter.CloudPlaceholderDisplayText:null;
                 if(detail is not null) kind=CatalogueItemKind.Issue;
                 if(directory && (SystemFileFilter.IsWindowsSystemExcludedFolderName(name) || exclusions?.Contains(name)==true)) continue;
-                if(kind==CatalogueItemKind.File)
-                {
-                    // Metadata-only open detects existing hard links and avoids following a reparse point.
-                    using var file=CreateFileW(target.Path,0,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
-                    if(file.IsInvalid || !GetFileInformationByHandle(file,out var info) || info[10]>1) return null;
-                }
+                if(kind==CatalogueItemKind.File && info.NumberOfLinks>1) return null;
+                var size=!directory?(((long)info.FileSizeHigh<<32)|info.FileSizeLow):0L;
+                var lastWriteTicks=((long)info.LastWriteTimeHigh<<32)|info.LastWriteTimeLow;
+                var lastWriteUtc=lastWriteTicks>0?DateTimeOffset.FromFileTime(lastWriteTicks).ToUniversalTime():DateTimeOffset.UnixEpoch;
                 upserts.Add(new(volume.DriveId,volume.VolumeKey,relative,parent,name,Path.GetExtension(name),kind,
-                    !directory?new FileInfo(target.Path).Length:0,File.GetLastWriteTimeUtc(target.Path),detail));
+                    size,lastWriteUtc,detail));
             }
             var latest=QueryJournal(handle);
             return latest is not null && latest.Value.Checkpoint.JournalId==previous.JournalId &&
@@ -191,7 +197,24 @@ public sealed class WindowsUsnJournal
         [FieldOffset(0)] public uint Size;
         [FieldOffset(8)] public ulong Id;
     }
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll")]
     private static extern SafeFileHandle OpenFileById(SafeFileHandle volume,ref FileIdDescriptor id,uint access,uint share,IntPtr security,uint flags);
@@ -200,12 +223,7 @@ public sealed class WindowsUsnJournal
     [DllImport("kernel32.dll")]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeviceIoControl(SafeFileHandle file,uint code,byte[]? input,int inputSize,[Out] byte[] output,int outputSize,out int returned,IntPtr overlapped);
-    [DllImport("kernel32.dll",EntryPoint="GetFileInformationByHandle")]
+    [DllImport("kernel32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ReadFileInformation(SafeFileHandle file,[Out] uint[] info);
-    private static bool GetFileInformationByHandle(SafeFileHandle file,out uint[] info)
-    {
-        info=new uint[13];
-        return ReadFileInformation(file,info);
-    }
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file,out ByHandleFileInformation info);
 }

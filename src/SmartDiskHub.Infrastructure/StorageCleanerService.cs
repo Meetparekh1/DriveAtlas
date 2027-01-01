@@ -173,7 +173,8 @@ public sealed class StorageCleanerService
             if(options.IncludeEmptyFolders
                && !hasAnyEntry
                && !string.Equals(dir,rootFull,StringComparison.OrdinalIgnoreCase)
-               && !IsEmptyFolderDisallowedRoot(dir))
+               && !IsEmptyFolderDisallowedRoot(dir)
+               && IsConfirmedAccessibleEmptyDirectory(dir))
             {
                 try
                 {
@@ -190,6 +191,18 @@ public sealed class StorageCleanerService
             .ThenBy(x=>x.Name,StringComparer.OrdinalIgnoreCase)
             .ToList();
     },token);
+
+    private static bool IsConfirmedAccessibleEmptyDirectory(string dir)
+    {
+        try
+        {
+            return !Directory.EnumerateFileSystemEntries(dir).Any();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
 
     public async Task<CleanerDeleteResult> DeleteAsync(
         IEnumerable<CleanerCandidate> items,

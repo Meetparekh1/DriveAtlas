@@ -92,13 +92,16 @@ public sealed class Part1OptimizationTests : IAsyncLifetime
         Assert.Equal(1, shell.CachedPageCount);
 
         nav.Navigate(AppPage.Search);
-        Assert.Equal(1, shell.CachedPageCount);
+        Assert.Equal(2, shell.CachedPageCount); // Low mode keeps 2 pages alive (PerformanceProfile.PagesKeptAlive = 2)
+
+        nav.Navigate(AppPage.Duplicates);
+        Assert.Equal(2, shell.CachedPageCount);
         Assert.True(created[AppPage.Overview].WasEvicted);
 
         ws.SaveSettings(settings with { PerformanceMode = "Balanced" });
-        nav.Navigate(AppPage.Duplicates);
         nav.Navigate(AppPage.Drives);
-        Assert.Equal(2, shell.CachedPageCount);
+        nav.Navigate(AppPage.Health);
+        Assert.Equal(3, shell.CachedPageCount); // Balanced mode keeps 3 pages alive
         Assert.True(created[AppPage.Search].WasEvicted);
         cat.Dispose();
     }

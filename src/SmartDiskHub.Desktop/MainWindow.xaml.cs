@@ -50,6 +50,9 @@ public partial class MainWindow : Window
         ];
 
         _ws.PromptCallback = ShowPrompt;
+        _ws.Catalogue.PromptCallback = ShowPrompt;
+        _ws.Catalogue.OnAllowLargeDbChanged = allow =>
+            _ws.SaveSettings(_ws.Settings with { AllowLargeCatalogueDb = allow }, this);
         _ws.DeletePreviewCallback = req => Controls.DeletePreviewDialog.ShowModal(this, req);
         _ws.ManageDriveCallback = ManageDriveDialog;
         _ws.AssociateDriveCallback = row => AssociateDriveDialogAsync(row).SafeFireAndForget(context: "AssociateDriveDialog");
@@ -115,6 +118,34 @@ public partial class MainWindow : Window
             await _ws.Catalogue.RefreshAsync();
             _ws.SyncDriveScopeOptions();
             _ws.Catalogue.ReadHealthCommand.ExecuteAsync(null).SafeFireAndForget(context: "ReadHealth");
+            // On first install (no indexed volumes yet), automatically index all connected internal drives sequentially.
+            if (_ws.Catalogue.IndexedVolumes.Count == 0 && !_ws.Catalogue.Indexing)
+            {
+                var targets = _ws.Catalogue.Rows
+                    .Where(r => r.CanIndex && r.Source.Online && r.Source.Disk.Connection == Domain.ConnectionKind.Internal)
+                    .ToList();
+                if (targets.Count == 0)
+                {
+                    var fallback = _ws.Catalogue.Rows.FirstOrDefault(r => r.CanIndex && r.Source.Online);
+                    if (fallback is not null) targets.Add(fallback);
+                }
+                if (targets.Count > 0)
+                {
+                    _ws.Toasts.Show("Auto-indexing started", $"Building initial catalogue for {targets.Count} drive{(targets.Count == 1 ? "" : "s")}…", "info");
+                    _ = Task.Run(async () =>
+                    {
+                        foreach (var row in targets)
+                        {
+                            if (_ws.Catalogue.LifetimeToken.IsCancellationRequested) break;
+                            await Dispatcher.InvokeAsync(async () =>
+                            {
+                                try { await _ws.Catalogue.IndexAsync(row); }
+                                catch { }
+                            }).Task.Unwrap();
+                        }
+                    });
+                }
+            }
         };
     }
 

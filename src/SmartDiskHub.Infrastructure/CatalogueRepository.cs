@@ -9,7 +9,7 @@ namespace SmartDiskHub.Infrastructure;
 /// <summary>A bounded single writer owns mutations; readers have independent connections.</summary>
 public sealed partial class CatalogueRepository : ICatalogueRepository
 {
-    private const int CurrentSchemaVersion=10;
+    private const int CurrentSchemaVersion=11;
     private const int ScanBatchSize=10_000;
     public const long DefaultVacuumMinFreelistBytes = 50L * 1024 * 1024;
     public const double DefaultVacuumMinFreelistRatio = 0.25;
@@ -62,10 +62,11 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                         connection=new SqliteConnection(_connectionString);
                         connection.Open();
                         connection.CreateFunction<string,string>("norm_ci",static s=>s.ToLowerInvariant(),true);
+                        connection.CreateFunction<string,string>("ext_of",NormalizeExtension,true);
                         _writerBudgetGeneration=-1;
                     }
                     ApplyWriterBaselinePragmas(connection);
-                    await job.Action(connection);
+                    await ExecuteWithBusyRetryAsync(() => job.Action(connection),job.Token);
                     job.Completion.TrySetResult();
                     TouchActivityTimer();
                 }
@@ -86,6 +87,30 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
             connection?.Dispose();
         }
     }
+    private static async Task ExecuteWithBusyRetryAsync(Func<Task> action,CancellationToken token)
+    {
+        const int maxAttempts=5;
+        for(var attempt=1;;attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                await action();
+                return;
+            }
+            catch(SqliteException error) when(error.SqliteErrorCode is 5 or 6 && attempt<maxAttempts)
+            {
+                var baseDelayMs=20*(1<<(attempt-1));
+                var jitterMs=Random.Shared.Next(0,Math.Max(10,baseDelayMs/2));
+                await Task.Delay(baseDelayMs+jitterMs,token);
+            }
+        }
+    }
+    private static string NormalizeExtension(string name)
+    {
+        var ext=Path.GetExtension(name);
+        return ext.Length>1?ext[1..].ToLowerInvariant():string.Empty;
+    }
     private async Task WriteAsync(Func<SqliteConnection,Task> action,CancellationToken token)
     {
         var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -100,8 +125,18 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
             var current=DatabaseMigrationRunner.GetCurrentVersion(connection);
             if(current>CurrentSchemaVersion) throw new DatabaseVersionTooNewException("catalogue.db",current,CurrentSchemaVersion);
             if(current>0 && current<CurrentSchemaVersion) CreateMigrationBackup(connection,current,token);
+            using (var checkPages = connection.CreateCommand())
+            {
+                checkPages.CommandText = "PRAGMA page_count;";
+                if (Convert.ToInt64(checkPages.ExecuteScalar()) == 0)
+                {
+                    using var av = connection.CreateCommand();
+                    av.CommandText = "PRAGMA auto_vacuum=INCREMENTAL;";
+                    av.ExecuteNonQuery();
+                }
+            }
             using var wal=connection.CreateCommand();
-            wal.CommandText="PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+            wal.CommandText="PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216;";
             wal.ExecuteNonQuery();
             using var tx=connection.BeginTransaction();
             using var command=connection.CreateCommand();
@@ -134,6 +169,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                     id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL REFERENCES catalogue_roots(id) ON DELETE CASCADE,
                     parent_id INTEGER REFERENCES catalogue_nodes(id) ON DELETE CASCADE,
                     generation INTEGER NOT NULL, name TEXT NOT NULL, name_norm TEXT NOT NULL DEFAULT '',
+                    extension TEXT NOT NULL DEFAULT '',
                     kind INTEGER NOT NULL, size INTEGER NOT NULL, modified_at INTEGER NOT NULL, detail TEXT);
                 DROP INDEX IF EXISTS ix_entries_name;
                 """;
@@ -176,6 +212,15 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 populate.ExecuteNonQuery();
                 addedNameNorm=true;
             }
+            if(!HasColumn(connection,tx,"catalogue_nodes","extension"))
+            {
+                using var alter=connection.CreateCommand(); alter.Transaction=tx;
+                alter.CommandText="ALTER TABLE catalogue_nodes ADD COLUMN extension TEXT NOT NULL DEFAULT '';";
+                alter.ExecuteNonQuery();
+                using var populate=connection.CreateCommand(); populate.Transaction=tx;
+                populate.CommandText="UPDATE catalogue_nodes SET extension=ext_of(name) WHERE kind=0 AND extension='';";
+                populate.ExecuteNonQuery();
+            }
             if(current>0 && current<9 && HasColumn(connection,tx,"duplicate_verification","sha256") && !HasColumn(connection,tx,"duplicate_verification","level"))
             {
                 using var migrateDuplicates=connection.CreateCommand();migrateDuplicates.Transaction=tx;
@@ -193,6 +238,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 indexes.CommandText="""
                     CREATE INDEX IF NOT EXISTS ix_nodes_parent ON catalogue_nodes(root_id,generation,parent_id,name COLLATE NOCASE);
                     CREATE INDEX IF NOT EXISTS ix_nodes_name_norm ON catalogue_nodes(name_norm,root_id,generation);
+                    CREATE INDEX IF NOT EXISTS ix_nodes_ext ON catalogue_nodes(root_id,generation,extension) WHERE kind=0;
                     CREATE INDEX IF NOT EXISTS ix_nodes_coverage ON catalogue_nodes(root_id,generation,kind);
                     CREATE INDEX IF NOT EXISTS ix_nodes_status ON catalogue_nodes(root_id,generation,detail);
                     CREATE VIRTUAL TABLE IF NOT EXISTS catalogue_nodes_fts USING fts5(
@@ -426,14 +472,15 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
         var folderIds=new Dictionary<string,long>(StringComparer.Ordinal);
         using var insert=connection.CreateCommand();
         insert.CommandText="""
-            INSERT INTO catalogue_nodes(root_id,parent_id,generation,name,name_norm,kind,size,modified_at,detail,last_seen_scan)
-            VALUES($root,$parent,$generation,$name,$nameNorm,$kind,$size,$modified,$detail,$scan) RETURNING id;
+            INSERT INTO catalogue_nodes(root_id,parent_id,generation,name,name_norm,extension,kind,size,modified_at,detail,last_seen_scan)
+            VALUES($root,$parent,$generation,$name,$nameNorm,$ext,$kind,$size,$modified,$detail,$scan) RETURNING id;
             """;
         var rootParameter=insert.Parameters.Add("$root",SqliteType.Integer);
         var parentParameter=insert.Parameters.Add("$parent",SqliteType.Integer);
         var generationParameter=insert.Parameters.Add("$generation",SqliteType.Integer);
         var nameParameter=insert.Parameters.Add("$name",SqliteType.Text);
         var nameNormParameter=insert.Parameters.Add("$nameNorm",SqliteType.Text);
+        var extParameter=insert.Parameters.Add("$ext",SqliteType.Text);
         var kindParameter=insert.Parameters.Add("$kind",SqliteType.Integer);
         var sizeParameter=insert.Parameters.Add("$size",SqliteType.Integer);
         var modifiedParameter=insert.Parameters.Add("$modified",SqliteType.Integer);
@@ -450,10 +497,11 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
         var findName=find.Parameters.Add("$name",SqliteType.Text);
         using var update=connection.CreateCommand();
         update.CommandText="""
-            UPDATE catalogue_nodes SET name_norm=$nameNorm,kind=$kind,size=$size,modified_at=$modified,detail=$detail,last_seen_scan=$scan WHERE id=$id;
+            UPDATE catalogue_nodes SET name_norm=$nameNorm,extension=$ext,kind=$kind,size=$size,modified_at=$modified,detail=$detail,last_seen_scan=$scan WHERE id=$id;
             """;
         var updateId=update.Parameters.Add("$id",SqliteType.Integer);
         var updateNameNorm=update.Parameters.Add("$nameNorm",SqliteType.Text);
+        var updateExt=update.Parameters.Add("$ext",SqliteType.Text);
         var updateKind=update.Parameters.Add("$kind",SqliteType.Integer);
         var updateSize=update.Parameters.Add("$size",SqliteType.Integer);
         var updateModified=update.Parameters.Add("$modified",SqliteType.Integer);
@@ -479,7 +527,8 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                     folderIds.TryGetValue(entry.ParentPath,out var parentId)?parentId:
                     throw new InvalidDataException("Scanner returned a child before its parent folder.");
                 var norm=entry.Name.ToLowerInvariant();
-                nameParameter.Value=entry.Name; nameNormParameter.Value=norm; kindParameter.Value=(int)entry.Kind; sizeParameter.Value=entry.Size;
+                var ext=entry.Kind==CatalogueItemKind.File?NormalizeExtension(entry.Name):string.Empty;
+                nameParameter.Value=entry.Name; nameNormParameter.Value=norm; extParameter.Value=ext; kindParameter.Value=(int)entry.Kind; sizeParameter.Value=entry.Size;
                 modifiedParameter.Value=entry.ModifiedAt.ToUnixTimeSeconds();
                 detailParameter.Value=entry.IssueDetail is null?DBNull.Value:entry.IssueDetail;
                 if(entry.IssueDetail?.StartsWith("Failed:",StringComparison.Ordinal)==true)
@@ -501,7 +550,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 }
                 else
                 {
-                    id=Convert.ToInt64(existing); updateId.Value=id; updateNameNorm.Value=norm; updateKind.Value=(int)entry.Kind;
+                    id=Convert.ToInt64(existing); updateId.Value=id; updateNameNorm.Value=norm; updateExt.Value=ext; updateKind.Value=(int)entry.Kind;
                     updateSize.Value=entry.Size; updateModified.Value=entry.ModifiedAt.ToUnixTimeSeconds();
                     updateDetail.Value=entry.IssueDetail is null?DBNull.Value:entry.IssueDetail;
                     update.ExecuteNonQuery();
@@ -514,8 +563,25 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                     insert.Transaction=batch; find.Transaction=batch; update.Transaction=batch;
                 }
             }
-            if(failedPaths.Count>0 && HasPreviouslyIndexedFailure(connection,batch,rootId,activeGeneration,failedPaths,token))
-                throw new IOException("The scan could not read previously indexed locations. The last complete volume catalogue was kept.");
+            if(failedPaths.Count>0)
+            {
+                bool rootFailed=failedPaths.Contains(".");
+                bool wasPreview=false;
+                using(var pv=connection.CreateCommand())
+                {
+                    pv.Transaction=batch;
+                    pv.CommandText="SELECT 1 FROM catalogue_previews WHERE root_id=$root LIMIT 1;";
+                    pv.Parameters.AddWithValue("$root",rootId);
+                    wasPreview=pv.ExecuteScalar() is not null;
+                }
+                if(rootFailed)
+                    throw new IOException("The scan could not read the volume root. The last complete volume catalogue was kept.");
+                if(!wasPreview && count>0 && failedPaths.Count*20L>count &&
+                    HasPreviouslyIndexedFailure(connection,batch,rootId,activeGeneration,failedPaths,token))
+                    throw new IOException("The scan could not read a significant portion of previously indexed locations. The last complete volume catalogue was kept.");
+                if(failedPaths.Count>0)
+                    _diagnosticLog?.Invoke($"Published volume with {failedPaths.Count:N0} unreadable/locked path(s) skipped (wasPreview={wasPreview}).");
+            }
             using(var publish=connection.CreateCommand())
             {
                 publish.Transaction=batch;
@@ -614,18 +680,31 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
         var useOffset=query.SortOrder!=CatalogueSortOrder.Relevance;
         var offset=useOffset?(after?.Offset??0):0;
         var compact=ReadCompactSearchAsync(query with {Limit=limit+1},after,token,offset);
+        var unicode=UsesUnicodeSearch(query.Text);
+        var shortQuery=(query.Text?.Length??0)<3;
         var legacyOrder=query.SortOrder switch
         {
             CatalogueSortOrder.SizeDesc=>"e.size DESC,e.name COLLATE NOCASE,e.rowid",
             CatalogueSortOrder.ModifiedDesc=>"e.modified_at DESC,e.name COLLATE NOCASE,e.rowid",
             CatalogueSortOrder.NameAsc=>"e.name COLLATE NOCASE,e.rowid",
-            _=>"CASE WHEN $text<>'' AND CASE WHEN $unicode=1 THEN equals_ci(e.name,$text) ELSE e.name COLLATE NOCASE=$text END THEN 0 ELSE 1 END,e.name COLLATE NOCASE,e.rowid"
+            _=>unicode
+                ? "CASE WHEN $text<>'' AND equals_ci(e.name,$text) THEN 0 ELSE 1 END,e.name COLLATE NOCASE,e.rowid"
+                : "CASE WHEN $text<>'' AND e.name COLLATE NOCASE=$text THEN 0 ELSE 1 END,e.name COLLATE NOCASE,e.rowid"
         };
+        var legacyTextPredicate=string.IsNullOrEmpty(query.Text)
+            ? "1=1"
+            : unicode
+                ? "(contains_ci(e.name,$text) OR ($matchFolder=1 AND length($text)>=3 AND contains_ci(e.relative_path,$text)))"
+                : shortQuery
+                    ? "instr(lower(e.name),lower($text))=1"
+                    : "(instr(lower(e.name),lower($text))>0 OR ($matchFolder=1 AND instr(lower(e.relative_path),lower($text))>0))";
+        var legacyAfterRankExpr=unicode
+            ? "CASE WHEN $text<>'' AND equals_ci(e.name,$text) THEN 0 ELSE 1 END"
+            : "CASE WHEN $text<>'' AND e.name COLLATE NOCASE=$text THEN 0 ELSE 1 END";
         var legacy=ReadEntriesAsync($"""
             WHERE ($drive IS NULL OR e.drive_id=$drive)
               AND ($kind IS NULL OR e.kind=$kind)
-              AND ($text='' OR CASE WHEN $unicode=1 THEN contains_ci(e.name,$text) OR ($matchFolder=1 AND length($text)>=3 AND contains_ci(e.relative_path,$text))
-                    ELSE instr(lower(e.name),lower($text))>0 OR ($matchFolder=1 AND length($text)>=3 AND instr(lower(e.relative_path),lower($text))>0) END)
+              AND {legacyTextPredicate}
               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                    (e.kind=0 AND ($minimumSize IS NULL OR e.size >= $minimumSize)
                               AND ($maximumSize IS NULL OR e.size <= $maximumSize)))
@@ -636,18 +715,16 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                    ($onlineOnly=1 AND EXISTS(SELECT 1 FROM json_each($onlineDrives) WHERE value=e.drive_id)) OR
                    ($onlineOnly=0 AND NOT EXISTS(SELECT 1 FROM json_each($onlineDrives) WHERE value=e.drive_id)))
               AND ($useOffset=1 OR $afterName IS NULL OR
-                (CASE WHEN $text<>'' AND CASE WHEN $unicode=1 THEN equals_ci(e.name,$text) ELSE e.name COLLATE NOCASE=$text END
-                    THEN 0 ELSE 1 END, e.name COLLATE NOCASE, 1, e.rowid)
+                ({legacyAfterRankExpr}, e.name COLLATE NOCASE, 1, e.rowid)
                     > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
             ORDER BY {legacyOrder} LIMIT $limit OFFSET $offset;
-            """,query.DriveId,query.Kind,query.Text,null,null,limit+1,token,
+            """,query.DriveId,query.Kind,query.Text??string.Empty,null,null,limit+1,token,
                 useOffset?null:after?.Name,useOffset?null:after?.SourceRank,useOffset?null:after?.SortId,query.MinimumSize,query.MaximumSize,
                 query.OnlineOnly,query.OnlineDriveIds,useOffset?null:after?.MatchRank,query.Extensions,query.ModifiedAfterUnix,useOffset?offset:0,useOffset,query.ExcludeSystemFiles,query.MatchInFolderNames);
         try { await Task.WhenAll(compact,legacy); }
         catch(SqliteException error) when(error.SqliteErrorCode==9 && token.IsCancellationRequested)
         { throw new OperationCanceledException("Catalogue search was cancelled.",error,token); }
         token.ThrowIfCancellationRequested();
-        var unicode=UsesUnicodeSearch(query.Text);
         int MatchRank(CatalogueResult item) => !string.IsNullOrEmpty(query.Text) &&
             (unicode?string.Equals(item.Entry.Name,query.Text,StringComparison.OrdinalIgnoreCase):
                 SqliteNoCaseComparer.Instance.Compare(item.Entry.Name,query.Text)==0) ? 0 : 1;
@@ -703,7 +780,10 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 _=>"m.match_rank,m.name COLLATE NOCASE,m.id"
             };
             var rawText=query.Text??string.Empty;
-            var exts=(query.Extensions??Array.Empty<string>()).Select(x=>x.TrimStart('.').ToLowerInvariant()).Where(x=>x.Length>0).ToArray();
+            var exts=(query.Extensions??Array.Empty<string>()).Select(x=>x.TrimStart('.').ToLowerInvariant()).Where(x=>x.Length>0).Distinct(StringComparer.Ordinal).ToArray();
+            var extFilterSql=exts.Length==0
+                ? "1=1"
+                : $"(n.kind=0 AND n.extension IN ({string.Join(',',Enumerable.Range(0,exts.Length).Select(i=>$"$ext{i}"))}))";
             var onlineDrivesJson=JsonSerializer.Serialize((query.OnlineDriveIds??new HashSet<Guid>()).Select(x=>x.ToString()));
 
             var hasSlash=rawText.Contains('/');
@@ -786,7 +866,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 if(scopedMode && fileTerm.Length==0)
                 {
                     matchesCte=$$"""
-                        WITH RECURSIVE matches AS (
+                        WITH matches AS (
                             SELECT n.id,n.parent_id,n.name,n.kind,n.size,n.modified_at,r.drive_id,r.volume_key,n.detail,
                                 1 AS match_rank
                             FROM temp._search_scope sc
@@ -797,19 +877,19 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (1,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else if(scopedMode && fileTerm.Length<3)
                 {
                     matchesCte=$$"""
-                        WITH RECURSIVE matches AS (
+                        WITH matches AS (
                             SELECT n.id,n.parent_id,n.name,n.kind,n.size,n.modified_at,r.drive_id,r.volume_key,n.detail,
                                 CASE WHEN n.name_norm=$fileTermNorm THEN 0 ELSE 1 END AS match_rank
                             FROM temp._search_scope sc
@@ -821,19 +901,19 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (match_rank,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else if(scopedMode)
                 {
                     matchesCte=$$"""
-                        WITH RECURSIVE fts_hits(id) AS MATERIALIZED (
+                        WITH fts_hits(id) AS MATERIALIZED (
                             SELECT rowid FROM catalogue_nodes_fts WHERE catalogue_nodes_fts MATCH $fts
                         ),
                         scoped_candidates(id) AS (
@@ -852,19 +932,19 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (match_rank,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else if(fileTerm.Length==0)
                 {
                     matchesCte=$$"""
-                        WITH RECURSIVE matches AS (
+                        WITH matches AS (
                             SELECT n.id,n.parent_id,n.name,n.kind,n.size,n.modified_at,r.drive_id,r.volume_key,n.detail,
                                 1 AS match_rank
                             FROM catalogue_nodes n JOIN catalogue_roots r ON r.id=n.root_id
@@ -873,7 +953,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($onlineOnly IS NULL OR
@@ -882,14 +962,14 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (1,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else if(fileTerm.Length<3)
                 {
                     // Short queries (< 3 chars): strict prefix-only B-tree range scan via ix_nodes_name_norm (no folder expansion, no full scan).
                     matchesCte=$$"""
-                        WITH RECURSIVE matches AS (
+                        WITH matches AS (
                             SELECT n.id,n.parent_id,n.name,n.kind,n.size,n.modified_at,r.drive_id,r.volume_key,n.detail,
                                 CASE WHEN n.name_norm=$fileTermNorm THEN 0 ELSE 1 END AS match_rank
                             FROM catalogue_nodes n JOIN catalogue_roots r ON r.id=n.root_id
@@ -899,7 +979,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($onlineOnly IS NULL OR
@@ -908,14 +988,14 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (match_rank,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else if(!query.MatchInFolderNames)
                 {
                     // Name-only fast path (default): B-tree prefix + FTS5 trigram match on name, zero folder subtree expansion.
                     matchesCte=$$"""
-                        WITH RECURSIVE candidate_ids(id) AS (
+                        WITH candidate_ids(id) AS (
                             SELECT id FROM catalogue_nodes WHERE name_norm>=$lo AND name_norm<$hi
                             UNION
                             SELECT rowid FROM catalogue_nodes_fts WHERE catalogue_nodes_fts MATCH $fts
@@ -931,7 +1011,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($onlineOnly IS NULL OR
@@ -940,7 +1020,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (match_rank,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
                 else
@@ -989,7 +1069,7 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND (($minimumSize IS NULL AND $maximumSize IS NULL) OR
                                    (n.kind=0 AND ($minimumSize IS NULL OR n.size >= $minimumSize)
                                               AND ($maximumSize IS NULL OR n.size <= $maximumSize)))
-                              AND ($hasExtensions=0 OR (n.kind=0 AND EXISTS(SELECT 1 FROM json_each($extensions) WHERE lower(n.name) LIKE '%.'||value)))
+                              AND {{extFilterSql}}
                               AND ($modifiedAfter IS NULL OR n.modified_at >= $modifiedAfter)
                               AND ($excludeSystem=0 OR n.kind<>0 OR NOT is_system_ext(n.name))
                               AND ($onlineOnly IS NULL OR
@@ -998,40 +1078,30 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                               AND ($useOffset=1 OR $afterName IS NULL OR
                                 (match_rank,n.name COLLATE NOCASE,0,n.id) > ($afterMatchRank,$afterName COLLATE NOCASE,$afterRank,$afterId))
                             ORDER BY {{orderClause}} LIMIT $limit OFFSET $offset
-                        ),
+                        )
                         """;
                 }
 
                 using var command=connection.CreateCommand();
                 command.CommandText=$$"""
                     {{matchesCte}}
-                    paths(start_id,id,parent_id,path) AS (
-                        SELECT id,id,parent_id,name FROM matches
-                        UNION ALL
-                        SELECT p.start_id,n.id,n.parent_id,n.name||'/'||p.path
-                        FROM paths p JOIN catalogue_nodes n ON n.id=p.parent_id
-                    )
-                    SELECT m.drive_id,m.volume_key,
-                           COALESCE((SELECT path FROM paths WHERE start_id=m.id AND parent_id IS NULL LIMIT 1),m.name),
+                    SELECT m.drive_id,m.volume_key,m.parent_id,
                            m.name,m.kind,m.size,m.modified_at,d.name,v.label,v.last_mount_point,v.indexed_at,m.detail,m.id
                     FROM matches m JOIN drives d ON d.id=m.drive_id
                     JOIN indexed_volumes v ON v.drive_id=m.drive_id AND v.volume_key=m.volume_key
-                    WHERE ($excludeSystem=0 OR NOT is_system_entry(m.name,COALESCE((SELECT path FROM paths WHERE start_id=m.id AND parent_id IS NULL LIMIT 1),m.name),m.kind))
                     ORDER BY {{outerOrder}};
                     """;
                 command.Parameters.AddWithValue("$excludeSystem",query.ExcludeSystemFiles?1:0);
                 command.Parameters.AddWithValue("$drive",query.DriveId is null?DBNull.Value:query.DriveId.Value.ToString());
                 command.Parameters.AddWithValue("$kind",query.Kind is null?DBNull.Value:(int)query.Kind.Value);
-                command.Parameters.AddWithValue("$fileTerm",fileTerm);
                 command.Parameters.AddWithValue("$fileTermNorm",termNorm);
                 command.Parameters.AddWithValue("$lo",lo);
                 command.Parameters.AddWithValue("$hi",hi);
-                command.Parameters.AddWithValue("$useFts",fts is null?0:1);
                 command.Parameters.AddWithValue("$fts",fts??"\"\"\"");
                 command.Parameters.AddWithValue("$minimumSize",query.MinimumSize is null?DBNull.Value:query.MinimumSize.Value);
                 command.Parameters.AddWithValue("$maximumSize",query.MaximumSize is null?DBNull.Value:query.MaximumSize.Value);
-                command.Parameters.AddWithValue("$hasExtensions",exts.Length>0?1:0);
-                command.Parameters.AddWithValue("$extensions",JsonSerializer.Serialize(exts));
+                for(var i=0;i<exts.Length;i++)
+                    command.Parameters.AddWithValue($"$ext{i}",exts[i]);
                 command.Parameters.AddWithValue("$modifiedAfter",query.ModifiedAfterUnix is null?DBNull.Value:query.ModifiedAfterUnix.Value);
                 command.Parameters.AddWithValue("$useOffset",useOffset?1:0);
                 command.Parameters.AddWithValue("$offset",useOffset?offset:0);
@@ -1042,16 +1112,40 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 command.Parameters.AddWithValue("$afterRank",useOffset||after is null?DBNull.Value:(object)after.SourceRank);
                 command.Parameters.AddWithValue("$afterMatchRank",useOffset||after is null?DBNull.Value:(object)after.MatchRank);
                 command.Parameters.AddWithValue("$afterId",useOffset||after is null?DBNull.Value:(object)after.SortId);
-                using var reader=command.ExecuteReader();
-                var result=new List<CatalogueResult>();
-                while(reader.Read())
+                var rawRows=new List<(string DriveId,string VolumeKey,long? ParentId,string Name,CatalogueItemKind Kind,long Size,long ModifiedAt,string DriveName,string VolumeLabel,string MountPoint,string IndexedAt,string? Detail,long Id)>();
+                using(var reader=command.ExecuteReader())
+                {
+                    while(reader.Read())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        rawRows.Add((
+                            reader.GetString(0),
+                            reader.GetString(1),
+                            reader.IsDBNull(2)?null:reader.GetInt64(2),
+                            reader.GetString(3),
+                            (CatalogueItemKind)reader.GetInt32(4),
+                            reader.GetInt64(5),
+                            reader.GetInt64(6),
+                            reader.GetString(7),
+                            reader.GetString(8),
+                            reader.GetString(9),
+                            reader.GetString(10),
+                            reader.IsDBNull(11)?null:reader.GetString(11),
+                            reader.GetInt64(12)));
+                    }
+                }
+                var parentCache=ResolveParentPaths(connection,rawRows.Select(r=>r.ParentId),token);
+                var result=new List<CatalogueResult>(rawRows.Count);
+                foreach(var row in rawRows)
                 {
                     token.ThrowIfCancellationRequested();
-                    var relative=reader.GetString(2); var name=reader.GetString(3);
-                    var entry=new CatalogueEntry(Guid.Parse(reader.GetString(0)),reader.GetString(1),relative,
-                        ParentOf(relative),name,Path.GetExtension(name),(CatalogueItemKind)reader.GetInt32(4),
-                        reader.GetInt64(5),DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(6)),reader.IsDBNull(11)?null:reader.GetString(11));
-                    result.Add(new(entry,reader.GetString(7),reader.GetString(8),reader.GetString(9),ParseDate(reader.GetString(10)),reader.GetInt64(12),0));
+                    var parentPath=row.ParentId is { } pid && parentCache.TryGetValue(pid,out var resolved)?resolved:string.Empty;
+                    var relative=parentPath.Length==0?row.Name:parentPath+"/"+row.Name;
+                    if(query.ExcludeSystemFiles && SystemFileFilter.IsExcludedEntry(row.Name,relative,row.Kind)) continue;
+                    var entry=new CatalogueEntry(Guid.Parse(row.DriveId),row.VolumeKey,relative,
+                        parentPath,row.Name,Path.GetExtension(row.Name),row.Kind,
+                        row.Size,DateTimeOffset.FromUnixTimeSeconds(row.ModifiedAt),row.Detail);
+                    result.Add(new(entry,row.DriveName,row.VolumeLabel,row.MountPoint,ParseDate(row.IndexedAt),row.Id,0));
                 }
                 return result;
             }
@@ -1191,15 +1285,89 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
     public Task OptimizeStorageAsync(CancellationToken token) =>
         OptimizeStorageWithResultAsync(token);
 
+    public long GetTotalDiskBytes()
+    {
+        long total = 0;
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            try
+            {
+                var info = new FileInfo(_path + suffix);
+                if (info.Exists) total += info.Length;
+            }
+            catch { }
+        }
+        return total;
+    }
+
+    public async Task<long> CleanupStalePendingGenerationsAsync(CancellationToken token)
+    {
+        long deleted = 0;
+        await WriteAsync(connection =>
+        {
+            token.ThrowIfCancellationRequested();
+            deleted = CleanupStalePendingGenerationsCore(connection);
+            return Task.CompletedTask;
+        }, token);
+        return deleted;
+    }
+
+    private long CleanupStalePendingGenerationsCore(SqliteConnection connection)
+    {
+        using var tx = connection.BeginTransaction();
+        long deleted;
+        using (var del = connection.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = """
+                DELETE FROM catalogue_nodes
+                WHERE root_id IN (SELECT id FROM catalogue_roots WHERE pending_generation IS NOT NULL)
+                  AND generation <> (SELECT active_generation FROM catalogue_roots WHERE id = catalogue_nodes.root_id);
+                """;
+            deleted = del.ExecuteNonQuery();
+        }
+        using (var clear = connection.CreateCommand())
+        {
+            clear.Transaction = tx;
+            clear.CommandText = "UPDATE catalogue_roots SET pending_generation=NULL WHERE pending_generation IS NOT NULL;";
+            clear.ExecuteNonQuery();
+        }
+        if (deleted > 0)
+        {
+            EnsureFtsTriggers(connection, tx);
+            using var rebuildFts = connection.CreateCommand();
+            rebuildFts.Transaction = tx;
+            rebuildFts.CommandText = "INSERT INTO catalogue_nodes_fts(catalogue_nodes_fts) VALUES('rebuild');";
+            rebuildFts.ExecuteNonQuery();
+            _diagnosticLog?.Invoke($"Removed {deleted:N0} stale pending generation row(s) and rebuilt FTS index.");
+        }
+        tx.Commit();
+        return deleted;
+    }
+
     public async Task<StorageOptimizeResult> OptimizeStorageWithResultAsync(CancellationToken token)
     {
         StorageOptimizeResult result = new(false, false, 0, 0, 0);
         await WriteAsync(connection =>
         {
             token.ThrowIfCancellationRequested();
+            var staleRemoved = CleanupStalePendingGenerationsCore(connection);
+
+            // Prune orphaned or >90-day-old duplicate verification entries.
+            using (var pruneDup = connection.CreateCommand())
+            {
+                pruneDup.CommandText = """
+                    DELETE FROM duplicate_verification
+                    WHERE (drive_id, volume_key) NOT IN (SELECT drive_id, volume_key FROM indexed_volumes)
+                       OR (verified_at IS NOT NULL AND verified_at < $cutoff);
+                    """;
+                pruneDup.Parameters.AddWithValue("$cutoff", DateTimeOffset.UtcNow.AddDays(-90).ToString("O"));
+                pruneDup.ExecuteNonQuery();
+            }
+
             using (var optimize = connection.CreateCommand())
             {
-                optimize.CommandText = "PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);";
+                optimize.CommandText = "PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);";
                 optimize.ExecuteNonQuery();
             }
 
@@ -1217,17 +1385,19 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
             var freelistBytes = pageSize * freelistCount;
             var freelistRatio = pageCount > 0 ? (double)freelistCount / pageCount : 0.0;
 
+            bool needsAutoVacuumUpgrade = autoVacuum != 2;
+
             if (!_featureFlags.ScaledVacuum)
             {
-                if (freelistCount > 0)
+                if (freelistCount > 0 || staleRemoved > 0 || needsAutoVacuumUpgrade)
                 {
                     token.ThrowIfCancellationRequested();
                     CloseAllReaders();
                     using var vacuum = connection.CreateCommand();
-                    vacuum.CommandText = "VACUUM;";
+                    vacuum.CommandText = "PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
                     vacuum.ExecuteNonQuery();
                     RunShrinkPragma(connection);
-                    result = new(true, false, freelistBytes, freelistRatio, autoVacuum);
+                    result = new(true, false, freelistBytes, freelistRatio, 2);
                 }
                 else
                 {
@@ -1236,17 +1406,18 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                 return Task.CompletedTask;
             }
 
-            if (ShouldRunFullVacuum(pageSize, freelistCount, pageCount, _vacuumMinFreelistBytes, _vacuumMinFreelistRatio))
+            if (staleRemoved > 0 ||
+                ShouldRunFullVacuum(pageSize, freelistCount, pageCount, _vacuumMinFreelistBytes, _vacuumMinFreelistRatio))
             {
                 token.ThrowIfCancellationRequested();
                 CloseAllReaders();
                 using var vacuum = connection.CreateCommand();
-                vacuum.CommandText = "VACUUM;";
+                vacuum.CommandText = "PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
                 vacuum.ExecuteNonQuery();
                 RunShrinkPragma(connection);
                 _diagnosticLog?.Invoke(
-                    $"Full VACUUM completed (freelist {freelistBytes / (1024 * 1024):N1} MB, {freelistRatio:P1} of pages).");
-                result = new(true, false, freelistBytes, freelistRatio, autoVacuum);
+                    $"Full VACUUM completed (auto_vacuum=INCREMENTAL, stale={staleRemoved:N0}, freelist={freelistBytes / (1024 * 1024):N1} MB, {freelistRatio:P1} of pages).");
+                result = new(true, false, freelistBytes, freelistRatio, 2);
             }
             else
             {
@@ -1259,6 +1430,9 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
                     inc.ExecuteNonQuery();
                     ranIncremental = true;
                 }
+                using var ckpt = connection.CreateCommand();
+                ckpt.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                ckpt.ExecuteNonQuery();
                 _diagnosticLog?.Invoke(
                     $"Skipped full VACUUM (freelist {freelistBytes / (1024 * 1024):N1} MB, {freelistRatio:P1}; thresholds {_vacuumMinFreelistBytes / (1024 * 1024):N0} MB and {_vacuumMinFreelistRatio:P0}).");
                 result = new(false, ranIncremental, freelistBytes, freelistRatio, autoVacuum);
@@ -1373,6 +1547,66 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
         return Convert.ToInt64(command.ExecuteScalar()) == 1;
     }, token);
 
+    private static Dictionary<long,string> ResolveParentPaths(SqliteConnection connection,IEnumerable<long?> initialParentIds,CancellationToken token)
+    {
+        var nodes=new Dictionary<long,(long? ParentId,string Name)>();
+        var pending=new HashSet<long>();
+        foreach(var id in initialParentIds)
+            if(id is { } v) pending.Add(v);
+        const int batchSize=500;
+        while(pending.Count>0)
+        {
+            token.ThrowIfCancellationRequested();
+            var toFetch=pending.ToList();
+            pending.Clear();
+            for(var i=0;i<toFetch.Count;i+=batchSize)
+            {
+                token.ThrowIfCancellationRequested();
+                var count=Math.Min(batchSize,toFetch.Count-i);
+                using var cmd=connection.CreateCommand();
+                var placeholders=new string[count];
+                for(var j=0;j<count;j++)
+                {
+                    var name=$"$id{j}";
+                    placeholders[j]=name;
+                    cmd.Parameters.AddWithValue(name,toFetch[i+j]);
+                }
+                cmd.CommandText=$"SELECT id,parent_id,name FROM catalogue_nodes WHERE id IN ({string.Join(',',placeholders)});";
+                using var reader=cmd.ExecuteReader();
+                while(reader.Read())
+                {
+                    var id=reader.GetInt64(0);
+                    var parentId=reader.IsDBNull(1)?(long?)null:reader.GetInt64(1);
+                    nodes[id]=(parentId,reader.GetString(2));
+                    if(parentId is { } next && !nodes.ContainsKey(next)) pending.Add(next);
+                }
+            }
+        }
+        var paths=new Dictionary<long,string>(nodes.Count);
+        var stack=new List<string>(16);
+        foreach(var id in nodes.Keys)
+        {
+            if(paths.ContainsKey(id)) continue;
+            stack.Clear();
+            long? current=id;
+            var guard=0;
+            while(current is { } cid && guard++<512)
+            {
+                if(paths.TryGetValue(cid,out var cached))
+                {
+                    stack.Add(cached);
+                    break;
+                }
+                if(!nodes.TryGetValue(cid,out var node)) break;
+                stack.Add(node.Name);
+                current=node.ParentId;
+            }
+            stack.Reverse();
+            paths[id]=string.Join('/',stack);
+        }
+        return paths;
+    }
+
     private static string ParentOf(string relativePath)
     {
         var separator=relativePath.LastIndexOf('/');
@@ -1472,6 +1706,19 @@ public sealed partial class CatalogueRepository : ICatalogueRepository
         _writes.Writer.TryComplete();
         await _writer;
         CloseAllReaders();
+        // Best-effort WAL truncate on clean shutdown so catalogue.db-wal doesn't linger at 100+ MB.
+        try
+        {
+            if (File.Exists(_path))
+            {
+                using var conn = new SqliteConnection(_connectionString);
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                cmd.ExecuteNonQuery();
+            }
+        }
+        catch { }
     }
 }
 

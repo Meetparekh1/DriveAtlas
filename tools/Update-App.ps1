@@ -90,12 +90,12 @@ if ($needsUpdate -or $Verify) {
                 New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
                 Copy-Item -LiteralPath $verifyFile.FullName -Destination $destination -Force
             }
-            & dotnet test (Join-Path $buildSource 'SmartDiskHub.sln') -c Release --artifacts-path $artifacts --disable-build-servers -p:NuGetAudit=false -m:1 --verbosity minimal
+            & dotnet test (Join-Path $buildSource 'SmartDiskHub.sln') -c Release --artifacts-path $artifacts --disable-build-servers -m:1 --verbosity minimal
             if ($LASTEXITCODE -ne 0) { throw 'Tests failed. The installed application has not been replaced.' }
         }
         if ($needsUpdate) {
             Write-Host 'Updating your local Smart Disk HUB app...'
-            & dotnet publish (Join-Path $buildSource $desktopProject) -c Release -r win-x64 --self-contained false --artifacts-path $artifacts --disable-build-servers -p:NuGetAudit=false -m:1 -o $staging --verbosity minimal
+            & dotnet publish (Join-Path $buildSource $desktopProject) -c Release -r win-x64 --self-contained false --artifacts-path $artifacts --disable-build-servers -m:1 -o $staging --verbosity minimal
             if ($LASTEXITCODE -ne 0) { throw 'Build failed. The installed application has not been replaced.' }
             if (-not (Test-Path -LiteralPath (Join-Path $staging 'SmartDiskHub.exe'))) { throw 'The build did not produce an app.' }
             if ((Get-SourceFingerprint) -ne $fingerprint) {
@@ -113,10 +113,12 @@ if ($needsUpdate -or $Verify) {
                 [IO.Directory]::Move($staging,$InstallDirectory)
             } else {
                 New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
-                if (Test-Path -LiteralPath $stampPath) { Remove-Item -LiteralPath $stampPath }
+                if (Test-Path -LiteralPath $stampPath) { Remove-Item -LiteralPath $stampPath -Force }
+                Get-ChildItem -LiteralPath $InstallDirectory -Force |
+                    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
                 Get-ChildItem -LiteralPath $staging | Where-Object { $_.Name -ne 'source.sha256' } |
                     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDirectory -Recurse -Force }
-                Copy-Item -LiteralPath $stagedStamp -Destination $stampPath
+                Copy-Item -LiteralPath $stagedStamp -Destination $stampPath -Force
             }
             Write-Host 'Local app updated.'
         } else {
